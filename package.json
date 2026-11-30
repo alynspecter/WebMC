@@ -40,9 +40,7 @@
     "test:watch": "vitest",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "bridge": "tsx packages/bridge/src/cli.ts",
-    "import-assets": "tsx packages/bridge/src/importAssets.ts",
-    "fixture": "tsx tools/fixture-server.ts",
-    "probe": "tsx tools/probe.ts"
+    "import-assets": "tsx packages/bridge/src/importAssets.ts"
   },
   "devDependencies": {
     "typescript": "^7.0.2",

@@ -33,7 +33,7 @@ By submitting a contribution (a pull request, a patch, or code in an issue), you
 3. Before you submit:
    - `npm test` and `npm run typecheck` must pass;
    - add a test for new protocol decoding or game logic where you can;
-   - update `STATUS.md` with what you verified, and how: unit, fixture, or live on a real server.
+   - update `STATUS.md` with what you verified, and how: a unit test, or live on a real server.
 4. Keep pull requests focused: one fix or feature per PR.
 
 ## Reporting bugs

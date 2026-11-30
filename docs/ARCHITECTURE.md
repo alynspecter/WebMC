@@ -17,13 +17,12 @@ All protocol data, block tables and entity models live in the repository. Mojang
 | `packages/session` | `ServerSession`: play-state logic. It applies chunks, block updates, prediction and sequence acks, inventory, health and death, respawn, dimension changes, chat and commands. |
 | `packages/bridge` | TCP⇄WebSocket byte pipe with a token and a target allowlist (`bridge.config.json`). |
 | `apps/client` | Vite app: connect screen, game loop, HUD, workers (`worker.ts`: chunk decode and meshing), texture loading. |
-| `tools/` | `fixture-server.ts` (offline protocol fixture), `probe.ts` (headless live test; `DUMP_TAGS`/`DUMP_STATES` write the server's tags and a state histogram), `sniff-proxy.ts` (packet logger proxy), `live/` (scripts that align `blockDefs.ts` and the item table with those dumps and `data/`: `names.ts`, `items.ts`, `pins.ts`, `recipes.ts`, `propsets.ts`, `align.ts`, `hist.ts`). |
 
 ## Self-contained data
 
 - **Block states**: `packages/engine/src/data/blockDefs.ts` lists every block in registration order with its properties. It is expanded to the global state palette by the documented rule: properties are sorted by name and form a cartesian product, with the last property varying fastest. Booleans are ordered `[true,false]`, integers ascending and enums in declaration order. Exports `BLOCK_STATES`, `BLOCK_DEFAULTS` and `BLOCK_IDS`.
-- **Items and data components**: `packages/protocol/src/data/registries.ts`. Items come from `items.generated.ts` (built by `tools/live/items.ts`).
-- **`data/`**: the project's data-pack folder (tags, recipes, loot tables, worldgen). It is read only by `tools/live/` to name blocks and items and to check the tables. The client doesn't load it at runtime.
+- **Items and data components**: `packages/protocol/src/data/registries.ts`. Items come from `items.generated.ts` (generated from live server data during development).
+- **`assets/data/`**: vanilla data (tags, recipes, loot tables, worldgen) imported from the game JAR. The client doesn't load it at runtime; it was used during development to name blocks and items and to check the tables.
 - **Packet IDs**: `packages/protocol/src/ids.ts`.
 - **Live verification**: the server's Update Tags lists block registry ids per tag. `checkBlockTags` compares well-known tags (wool, beds, candles…) with `BLOCK_IDS` and logs a match or an offset. This is how mistakes in the hand-written table show up against a real server. The session also checks a few item tags (`packages/session/src/itemCheck.ts`); when they disagree it switches off item names and placement prediction.
 - **Placeholders**: if a block the server has can't be named, a `gapN` property keeps every later state id correct. None is in use now. Unknown property values are named `unknown_N` (note block instruments, potent sulfur).
@@ -33,7 +32,7 @@ All protocol data, block tables and entity models live in the repository. Mojang
 `packages/bridge/src/assets.ts` copies two trees out of the player's Minecraft 26.3 client JAR into `assets/`, which is never published:
 
 - `assets/minecraft/textures/**` goes to `assets/textures/` (plus a `_list.json` listing in every folder).
-- `data/minecraft/**` goes to `assets/data/`, which only the dev tools in `tools/live` read.
+- `data/minecraft/**` goes to `assets/data/`; the client does not need it at runtime.
 
 The import runs when assets are missing:
 - **The bridge** imports on startup.

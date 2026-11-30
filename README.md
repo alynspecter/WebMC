@@ -129,8 +129,7 @@ These match the Java client:
 - **Disconnected while logging in:** the server is probably in online mode. WebMC needs offline mode, or a proxy that allows offline players.
 - **Low FPS:**
   - lower the render distance or the **Render scale** on the connect screen;
-  - check the F3 overlay;
-  - set `"captureDir"` in `bridge.config.json` to record per-second FPS telemetry, then summarize it with `python tools/live/fpsreport.py <capture.jsonl>`.
+  - check the F3 overlay: it shows FPS, frame time, draw calls and culling.
 
 ## How it works
 
@@ -143,7 +142,6 @@ The code is a set of npm workspaces in TypeScript:
 | `packages/session` | Game state from server packets: world, entities, inventory, containers, movement |
 | `packages/bridge` | WebSocket↔TCP relay with a target allowlist; asset importer; skin proxy |
 | `apps/client` | The browser app: input, HUD, screens, entity scene, particles |
-| `tools/` | Fixture server, sniffing proxy, capture-analysis and benchmark scripts |
 
 The details are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
@@ -157,7 +155,7 @@ npm run build       # production build of the client
 
 `STATUS.md` marks every feature with the level of evidence behind it:
 - **unit:** covered by a test;
-- **fixture:** checked against the local fixture server;
+- **fixture:** checked against a local protocol fixture;
 - **live:** confirmed on a real server.
 
 Contributions are welcome! Read [CONTRIBUTING.md](CONTRIBUTING.md) first: it explains how to help, and grants contributors permission to change the code for contributions to this repository.
@@ -170,7 +168,7 @@ Open an issue with:
 - the server software and version, if you know them;
 - an F3 screenshot, for visual bugs.
 
-The bridge can record sessions (`"captureDir"`), which helps with protocol bugs. Captures contain player names, chat and server addresses, so share them privately, not in public issues.
+The bridge can record sessions for debugging (`"captureDir"` in `bridge.config.json`). Recordings grow by hundreds of MB per session and contain player names, chat and server addresses, so leave it off unless asked, and share captures privately, never in public issues.
 
 ## License
 

@@ -11,8 +11,9 @@ apps/client/dist/
 # Personal configuration (server addresses, tokens). Publish bridge.config.example.json instead.
 /bridge.config.json
 
-# Packet captures, logs and probe output: contain player names, chat and server addresses.
-tools/live/data/
+# Local development tools (fixture server, sniffing proxy, capture analysis) and their data:
+# captures contain player names, chat and server addresses. Not part of the published project.
+/tools/
 *.log
 
 # Editor and assistant settings
