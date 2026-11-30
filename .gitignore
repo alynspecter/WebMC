@@ -1,0 +1,23 @@
+# Dependencies and build output
+node_modules/
+apps/client/dist/
+*.tsbuildinfo
+
+# Game assets: imported from each player's own Minecraft 26.3 JAR (npm run import-assets).
+# Never publish these: they are Mojang's files.
+/assets/
+/assets.importing/
+
+# Personal configuration (server addresses, tokens). Publish bridge.config.example.json instead.
+/bridge.config.json
+
+# Packet captures, logs and probe output: contain player names, chat and server addresses.
+tools/live/data/
+*.log
+
+# Editor and assistant settings
+.claude/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

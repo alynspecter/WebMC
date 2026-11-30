@@ -1,0 +1,79 @@
+# WebCraft architecture
+
+WebCraft is a browser client for Minecraft Java Edition 26.3 (protocol 777). It works only in multiplayer: the remote server decides world state and gameplay. The browser can't open TCP sockets, so a small local bridge carries the bytes between a WebSocket and the server's TCP port.
+
+```
+browser (apps/client) ──WebSocket──▶ bridge (packages/bridge) ──TCP──▶ Minecraft server
+```
+
+All protocol data, block tables and entity models live in the repository. Mojang's textures and data files do not: they are imported from the player's own copy of the game (see Game assets). Without them the client still runs, with generated textures.
+
+## Packages
+
+| Package | Role |
+|---|---|
+| `packages/protocol` | VarInt/VarLong, buffers, framing, zlib compression, network NBT, text, packet IDs (`ids.ts`), connection state machine (handshake → login → configuration → play, transfers, keep-alive, registry data, tags), chunk decoding, slot/component decoding, static registries (`data/registries.ts`: data component types, items). |
+| `packages/engine` | Block registry and shape classification (`blocks/`), **block-state table** (`data/blockDefs.ts`), tag check (`data/tagCheck.ts`), chunk store, mesher (greedy, AO, culling), physics/collision, raycast, movement prediction, WebGL2 renderer with texture arrays, input, procedural textures plus pack-texture helpers. |
+| `packages/session` | `ServerSession`: play-state logic. It applies chunks, block updates, prediction and sequence acks, inventory, health and death, respawn, dimension changes, chat and commands. |
+| `packages/bridge` | TCP⇄WebSocket byte pipe with a token and a target allowlist (`bridge.config.json`). |
+| `apps/client` | Vite app: connect screen, game loop, HUD, workers (`worker.ts`: chunk decode and meshing), texture loading. |
+| `tools/` | `fixture-server.ts` (offline protocol fixture), `probe.ts` (headless live test; `DUMP_TAGS`/`DUMP_STATES` write the server's tags and a state histogram), `sniff-proxy.ts` (packet logger proxy), `live/` (scripts that align `blockDefs.ts` and the item table with those dumps and `data/`: `names.ts`, `items.ts`, `pins.ts`, `recipes.ts`, `propsets.ts`, `align.ts`, `hist.ts`). |
+
+## Self-contained data
+
+- **Block states**: `packages/engine/src/data/blockDefs.ts` lists every block in registration order with its properties. It is expanded to the global state palette by the documented rule: properties are sorted by name and form a cartesian product, with the last property varying fastest. Booleans are ordered `[true,false]`, integers ascending and enums in declaration order. Exports `BLOCK_STATES`, `BLOCK_DEFAULTS` and `BLOCK_IDS`.
+- **Items and data components**: `packages/protocol/src/data/registries.ts`. Items come from `items.generated.ts` (built by `tools/live/items.ts`).
+- **`data/`**: the project's data-pack folder (tags, recipes, loot tables, worldgen). It is read only by `tools/live/` to name blocks and items and to check the tables. The client doesn't load it at runtime.
+- **Packet IDs**: `packages/protocol/src/ids.ts`.
+- **Live verification**: the server's Update Tags lists block registry ids per tag. `checkBlockTags` compares well-known tags (wool, beds, candles…) with `BLOCK_IDS` and logs a match or an offset. This is how mistakes in the hand-written table show up against a real server. The session also checks a few item tags (`packages/session/src/itemCheck.ts`); when they disagree it switches off item names and placement prediction.
+- **Placeholders**: if a block the server has can't be named, a `gapN` property keeps every later state id correct. None is in use now. Unknown property values are named `unknown_N` (note block instruments, potent sulfur).
+
+## Game assets
+
+`packages/bridge/src/assets.ts` copies two trees out of the player's Minecraft 26.3 client JAR into `assets/`, which is never published:
+
+- `assets/minecraft/textures/**` goes to `assets/textures/` (plus a `_list.json` listing in every folder).
+- `data/minecraft/**` goes to `assets/data/`, which only the dev tools in `tools/live` read.
+
+The import runs when assets are missing:
+- **The bridge** imports on startup.
+- **`start-webcraft.bat`** imports before starting anything, and asks for a path if no JAR is found.
+- **Manually:** `npm run import-assets`, with `--jar <path>`, `--force` or `--check`.
+
+The JAR path comes from, in order:
+1. `--jar`;
+2. `"minecraftJar"` in `bridge.config.json`;
+3. the `WEBCRAFT_MINECRAFT_JAR` environment variable;
+4. the launcher's default `versions/26.3/26.3.jar` (Windows, macOS, Linux).
+
+The reader is a small built-in ZIP parser (stored and deflate entries). It skips names that would escape the folder, writes to a temporary folder and swaps it in when done, and leaves a `.imported.json` stamp with the source and file counts.
+
+## Textures
+
+`apps/client/vite.config.ts` serves `assets/textures/` at `/textures/`, along with a generated `/textures/manifest.json` that lists `block/*.png` and `item/*.png`. The build copies these files into `dist/textures/`. `apps/client/src/texturePack.ts` decodes each PNG, taking the first frame of an animated strip, into the renderer's 16×16 texture-array layers. `resolvePackBlockTexture` maps the client's texture names to file names (slabs and stairs use their base material), and applies grass and foliage tints to greyscale images. A texture that is missing or fails to decode falls back to the procedural texture of the same name.
+
+## Threading
+
+The main thread runs the protocol, session, physics and rendering. A `WorkerPool` decodes `level_chunk_with_light` bodies and meshes padded 18³ sections. Meshes go into fixed-size geometry pages: 32,768 quads, about 2.6 MB each, with one vertex buffer and VAO per page and a shared index buffer. A section is drawn with one call, and a VAO is bound only when the page changes. This replaced one growing arena.
+
+The arena was costly on ANGLE/D3D11 with an integrated AMD GPU, measured in the built-in browser. A vertex buffer that has gone idle behaves like static storage, so the next write re-copies the whole buffer. With a 160 MB arena, every frame that uploaded a mesh cost about 10 ms of extra GPU time. A page re-copies only itself. This is the same layout as Sodium's render regions and DivineVoxel's buffer pages. Pages are never grown or copied; empty ones are freed, with one spare kept.
+
+The main thread still builds the padded block, light and biome-tint copies for each mesh job. These read section arrays directly. The tint blend skips one-biome windows and uses a separable 5×5 sum. Each job takes about 0.1 ms; equality with the old code is unit-tested.
+
+Up to 4 workers exist. While the loading screen shows, all of them mesh. In game, only `max(cores / 3, cores - 6)` jobs run at once (Sodium's builder thread rule), so the main thread and the browser's GPU process keep a core. The mesh queue is sorted only when it grows or the player changes chunk.
+
+## Rendering and culling
+
+- **Frustum:** sections outside the view are skipped.
+- **Occlusion (cave culling):** in `render/occlusion.ts`.
+  - Each mesh job also returns a 6×6 face-visibility mask from a flood fill of the section's non-opaque blocks. All-air sections are open; buried stone is closed.
+  - A breadth-first walk from the camera's section crosses only faces that see each other, and never turns back toward the camera. Sections it does not reach are not drawn.
+  - The walk re-runs when the camera changes section, or at most every 100 ms while sections change. It takes about 1 ms at render distance 10.
+- **Entities:** drawn only if their box is in the frustum and in a reached section (`WorldRenderer.boxVisible`).
+- **Entity models:** each part's cubes are built once in part space and cached per model. Every frame only one 3×4 matrix per part is composed and applied. `buildModelReference` keeps the old builder, and a test checks they match.
+- **Batching:** the entity renderer uploads all vertices in one call per pass and skips repeated texture and uniform changes. Glowing particles are merged into one draw per texture.
+- **Render scale:** a connect-screen setting renders fewer pixels on GPU-limited machines.
+
+## Packet ordering
+
+Packets are applied strictly in arrival order. Chunk decodes run asynchronously in workers, so `ServerSession.enqueue` holds later packets until earlier decodes have been applied.

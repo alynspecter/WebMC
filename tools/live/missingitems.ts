@@ -1,0 +1,10 @@
+import { readdirSync } from "node:fs";
+import { ITEMS, } from "../../packages/protocol/src/index";
+import { BLOCK_DEFAULTS } from "../../packages/engine/src/index";
+const have = new Set(readdirSync("textures/item").filter((f) => f.endsWith(".png")).map((f) => f.slice(0, -4)));
+const names = ITEMS.map((n) => n.replace("minecraft:", ""));
+const noTex = names.filter((n) => !have.has(n));
+const blockItems = noTex.filter((n) => BLOCK_DEFAULTS[n] !== undefined);
+const other = noTex.filter((n) => BLOCK_DEFAULTS[n] === undefined);
+console.log(`items ${names.length}; with own texture ${names.length - noTex.length}; block items without item texture ${blockItems.length}; other without texture ${other.length}`);
+console.log("other:", other.join(" "));

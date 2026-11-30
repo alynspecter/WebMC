@@ -1,0 +1,72 @@
+import { defineConfig, type Plugin } from "vite";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { resolve, normalize, sep } from "node:path";
+
+/**
+ * Textures imported from the player's own game JAR (npm run import-assets, or the bridge on first
+ * start) into assets/textures. Served at /textures/, so client paths do not depend on the folder.
+ */
+const texturesDir = resolve(import.meta.dirname, "../../assets/textures");
+
+function listPngs(kind: "block" | "item"): string[] {
+  const dir = resolve(texturesDir, kind);
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((f) => f.endsWith(".png"))
+    .map((f) => f.slice(0, -4))
+    .sort();
+}
+
+function manifest(): string {
+  return JSON.stringify({ name: "WebCraft textures", description: "assets/textures (imported from the game JAR)", block: listPngs("block"), item: listPngs("item") });
+}
+
+/**
+ * Serves assets/textures/ at /textures/ (plus a generated /textures/manifest.json) in dev and preview,
+ * and copies every PNG under it into the build output.
+ */
+function texturesPlugin(): Plugin {
+  const handler = (req: { url?: string }, res: { statusCode: number; setHeader(k: string, v: string): void; end(b?: string | Buffer): void }, next: () => void) => {
+    if (!req.url?.startsWith("/textures/")) return next();
+    const rel = decodeURIComponent(req.url.slice("/textures/".length).split("?")[0]);
+    if (rel === "manifest.json") {
+      res.setHeader("content-type", "application/json");
+      res.end(manifest());
+      return;
+    }
+    const file = normalize(resolve(texturesDir, rel));
+    if (!file.startsWith(texturesDir + sep) || !existsSync(file) || !/\.(png|mcmeta)$/.test(file)) {
+      res.statusCode = 404;
+      res.end("not found");
+      return;
+    }
+    // Animated textures need their .png.mcmeta (frame timing) as well as the strip.
+    res.setHeader("content-type", file.endsWith(".mcmeta") ? "application/json" : "image/png");
+    res.end(readFileSync(file));
+  };
+  return {
+    name: "webcraft-textures",
+    configureServer: (s) => void s.middlewares.use(handler),
+    configurePreviewServer: (s) => void s.middlewares.use(handler),
+    generateBundle() {
+      this.emitFile({ type: "asset", fileName: "textures/manifest.json", source: manifest() });
+      // Every PNG under textures/ (blocks, items, GUI sprites, entities...).
+      const walk = (dir: string, rel: string) => {
+        for (const f of readdirSync(dir)) {
+          const p = resolve(dir, f);
+          if (statSync(p).isDirectory()) walk(p, `${rel}${f}/`);
+          else if (f.endsWith(".png") || f.endsWith(".mcmeta")) this.emitFile({ type: "asset", fileName: `textures/${rel}${f}`, source: readFileSync(p) });
+        }
+      };
+      if (existsSync(texturesDir)) walk(texturesDir, "");
+    },
+  };
+}
+
+export default defineConfig({
+  plugins: [texturesPlugin()],
+  server: { port: 5173, strictPort: true, host: "127.0.0.1" },
+  preview: { port: 4173, strictPort: true, host: "127.0.0.1" },
+  worker: { format: "es" },
+  build: { target: "es2022" },
+});

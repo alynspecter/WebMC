@@ -1,0 +1,11 @@
+{
+  "name": "@webcraft/bridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": { "webcraft-bridge": "./src/cli.ts" },
+  "exports": { ".": "./src/bridge.ts" },
+  "scripts": { "start": "tsx src/cli.ts" },
+  "dependencies": { "ws": "^8.18.0", "@webcraft/protocol": "*" },
+  "devDependencies": { "@types/ws": "^8.5.12", "tsx": "^4.19.0", "@types/node": "^24.0.0" }
+}

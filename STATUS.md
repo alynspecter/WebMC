@@ -1,0 +1,396 @@
+# WebCraft status
+
+Target: Minecraft Java Edition 26.3, protocol 777. The client is multiplayer-only.
+
+Run it with:
+
+```
+npm install
+npm run bridge
+npm run dev
+```
+
+You don't need Minecraft installed, and the project reads no game files.
+
+Evidence levels:
+- **unit**: covered by Vitest.
+- **fixture**: works against `tools/fixture-server.ts`. This fixture uses our own encoders, so it only proves the client agrees with itself.
+- **live**: confirmed against a real server.
+
+## Pass 13: assets from the player's own JAR, ready to publish (2026-11-30)
+
+The rule against touching the official game JAR has changed: at the user's request, textures and data are now imported from each player's own Minecraft 26.3 client JAR instead of being kept in the project. That way the repository ships no Mojang files.
+
+- **Importer** (`packages/bridge/src/assets.ts`, `npm run import-assets`):
+  - Copies `assets/minecraft/textures/**` into `assets/textures/`, adding a `_list.json` listing in every folder, and `data/minecraft/**` into `assets/data/`.
+  - Runs automatically when assets are missing: in the bridge on startup, and in `start-webcraft.bat`, which asks for a path if the default JAR is missing.
+  - JAR lookup order: `--jar`, then `"minecraftJar"` in `bridge.config.json`, then `WEBCRAFT_MINECRAFT_JAR`, then the launcher default for Windows, macOS or Linux. An explicit path that doesn't exist is reported before falling back.
+  - Uses a built-in ZIP reader (no new dependency), skips unsafe entry names, writes to a temporary folder and swaps it in when done, and leaves a `.imported.json` stamp.
+  - Unit-tested with a synthetic JAR. Checked live with the default path and with a custom path containing a space.
+- **Live import** from `%APPDATA%\.minecraft\versions\26.3\26.3.jar`: 4,182 textures and 9,883 data files in 16 s. Compared byte by byte with the previous folders:
+  - `data/` is identical (9,883/9,883);
+  - `textures/` matches in 4,335 files, including all 170 old `_list.json` listings;
+  - the differences are 7 title-screen panoramas (unused by the client) and 10 files that exist only in the newer JAR (poplar signs, map icons), so the old folder came from a slightly different build.
+- **Client:** loads from the new location (`/textures/` URLs unchanged; `vite.config.ts` now serves `assets/textures`). Checked live: 1,800 block textures loaded, no failed texture requests.
+- **Fixed:** the bat and blaze models pointed at `entity/bat.png` / `entity/blaze.png`; the files are `entity/bat/bat.png` and `entity/blaze/blaze.png`. `tools/live/looktex.ts` now checks every mob's texture path against the import: all present.
+- **Removed:** the old `textures/` and `data/` folders (backed up, then deleted once the import was verified). Dev tools in `tools/live` now read `assets/data` and `assets/textures`.
+- **Ready to publish:**
+  - Added `.gitignore`: `assets/`, `node_modules/`, build output, `bridge.config.json`, `tools/live/data/` captures, `.claude/`.
+  - Added `README.md`: setup, the JAR import, bug reports, and a not-affiliated notice.
+  - `bridge.config.example.json` now has a `minecraftJar` entry.
+  - The test server's hostname and IP in tests and docs are replaced with reserved example addresses.
+  - No git repository was created.
+
+## Pass 12: loading lag (2026-11-30)
+
+All live numbers below come from the built-in browser on the same hardware as your telemetry: integrated AMD Radeon, Direct3D 11 through ANGLE, 6 cores. Frames were driven by hand, with a 1-pixel `readPixels` after each one so the times include GPU work.
+
+- **Your captures:**
+  - `bridge-2026-11-30T07-12-47` (784 s): median 59 fps, p10 43. The new per-part telemetry shows the slow seconds were not JavaScript: about 6.8 ms per frame, with the main thread busy about 25% of each second.
+  - The low seconds lined up with chunk loading: about 1,300 sections queued, 11 chunks/s, and up to 270 block updates/s.
+- **Cause: GPU stalls on mesh uploads.** Writing a section mesh into the single 160 MB vertex arena added a fixed ~10 ms to that frame (5.1 → 16 ms), whether it was 1 upload or 8.
+  - Checked:
+    - Separate test buffers up to 192 MB, drawn every frame, take uploads for free.
+    - The same arena copied into a fresh DYNAMIC buffer takes uploads for free but draws 2.3 ms slower.
+    - A STATIC copy draws fast but has the 10 ms penalty.
+  - Conclusion: ANGLE treats an idle buffer as static storage, and each later write re-copies all of it.
+  - Not the cause: the write path (DVE's staging buffer + `copyBufferSubData`: no change) and the mesh workers' CPU load (skipping uploads removed the stall).
+- **Fix: fixed 2.6 MB geometry pages** (DVE's buffer pages and Sodium's regions; see ARCHITECTURE).
+  - Frame plus one upload: 15.6 → 6.0 ms.
+  - During a full remesh: median frame 16 → 6.5 ms, and frames over 16.7 ms went from 469 of 1,447 to 0 of 1,457.
+  - Steady frames are unchanged (about 5.5 ms).
+  - The 48 MB index buffer is no longer rebuilt each time the arena grew.
+- **Mesh-job prep on the main thread** (padded block, light and tint copies): 0.26 → about 0.10 ms per section. Unit tests require identical output to the old code. In the browser this is 1.6 → 0.48 ms per frame during a remesh.
+- **Light engine:** no per-cell allocation for the dirty sections. Replaying the 14-minute capture (`tools/live/replayperf.ts`, real session code in Node) gives:
+  - light work: 6.5 → 4.2 ms per second of play;
+  - mesh-job prep: 19.9 → 9.1 ms/s;
+  - an identical number of remesh jobs (59,312), so the dirty sections are unchanged.
+- **Render scale:** little effect on this GPU at 1280×960 (5.3 → 4.9 ms at 50%). Steady frames here are geometry and draw-call bound, not pixel-bound.
+- **Reviewed from DivineVoxelEngine and not adopted:**
+  - SharedArrayBuffer chunk data in workers: the copy it avoids is now about 0.5 ms/frame during heavy loading, and it needs cross-origin isolation headers.
+  - Float vertex attributes: our packed 20-byte vertices are smaller.
+  - The WebGPU ray renderer (`vlox-quantum`): this client targets WebGL2 and Firefox.
+  - The zip of the core engine was missing its submodules, so its mesher wasn't available to compare.
+- **New tools:**
+  - `tools/live/replayperf.ts`: main-thread cost of a capture, per packet type.
+  - `tools/live/padbench.ts`: mesh-job prep per section.
+
+## Pass 11: performance (2026-11-29)
+
+All numbers below were measured in the built-in browser on a 6-core machine, against the live test server at render distance 10. Frames were driven by hand because the pane was in the background. The times are main-thread JavaScript per frame, not GPU time.
+
+- **Your capture (`bridge-2026-11-30T06-36-04`):**
+  - 362 seconds: median 60 fps, p10 43.
+  - The dips line up with 13–18 ms of JavaScript per frame, with 1,000–1,800 draw calls and 300–500k quads.
+  - This was CPU-bound, not texture-bound. The block textures are already 16×16.
+- **Profile:** entities took 4.2 ms of a 5.7 ms frame. `scene.build` (re-posing every model vertex by vertex) alone took 3.5 ms. World drawing took 1.1 ms.
+- **Entity models:** each part is now one matrix applied to cached cubes. It matches the old builder within 1e-4 for every model and pose (unit test). `scene.build` went from 3.46 to 1.38 ms.
+- **Entity draws:** one upload per pass, with repeated texture and uniform changes skipped. Glowing particles are merged into one draw per texture.
+- **Occlusion culling** (vanilla's and Sodium's section-graph method; see ARCHITECTURE):
+  - Checked by pixels: 12 surface views and 24 views from cave air came out identical with culling on and off.
+  - The walk takes about 1 ms and runs only when the camera changes section, or while sections change.
+  - In a cave: 436 → 45 draw calls, 128k → 14k quads, frame 1.75 → 1.07 ms.
+  - Looking down at the surface: 1,132 → 686 draw calls.
+- **Entity culling:** entities outside the frustum, or in sections the walk did not reach, are skipped. That's about 55 → 18 mobs built per frame here.
+- **Loading:** at most `max(cores / 3, cores - 6)` mesh jobs run in game (all 4 workers behind the loading screen). The mesh queue is no longer sorted every frame.
+  - During a full remesh, frames over 12 ms went from 618 of 846 to 3 over 16 ms of 2,253. The median was 2.6 ms.
+  - The initial load still takes about 11 s.
+- **Steady frame:** 5.65 ms → about 2.8 ms at the surface, about 1.1 ms in caves.
+- **Render scale setting** (100 / 75 / 50%) on the connect screen, for GPU-limited machines. Not measured: the pane cannot show GPU time.
+- **Telemetry:** the per-second reports now include average time per part and the CPU core count.
+- **Also fixed:** untranslated entity names in death messages ("entity.minecraft.zombie" now shows as "Zombie").
+- **Reviewed and not adopted:**
+  - Sodium's per-facing quad groups. They need multi-draw, which Firefox lacks; without it, draw calls would triple.
+  - Lithium and Starlight (server-side logic and light): our tick and light cost about 0.3 ms.
+  - FerriteCore (Java memory layout).
+
+## Pass 10 (2026-11-29, from the real-client capture)
+
+The capture is `tools/live/data/capture.jsonl`, connection 84, with chat markers for each step. The WebCraft side of the same session is in `captures/bridge-2026-11-30T04-29-42-347Z.jsonl`.
+
+- **Interact (serverbound 0x1a):** VarInt entity, VarInt hand, LpVec3 hit location, bool sneaking. The real client sent it for every step:
+  - rotating an item frame;
+  - taking a lead off a fence and leading a cow;
+  - tying a lead to a fence;
+  - leading a wild animal and unleashing it;
+  - opening a villager.
+
+  WebCraft now sends it on a fresh right-click on an entity, with a zero location and no swing (as captured). Unit and typecheck only; not tested live.
+- **Picking:** items, XP orbs, projectiles and displays no longer take clicks (vanilla isPickable).
+- **Trading:**
+  - Open Screen menu 19 is `merchant`.
+  - Merchant Offers (clientbound 0x35) is decoded exactly. Fixture tests use two captured packets: 2 and 4 offers, one with a cost B and an explorer map.
+  - Select Trade is serverbound 0x34 (VarInt index). The server then fills the payment slots.
+  - The trading screen is new, drawn from `villager.png` (276×166). It has 7 scrollable trade buttons, prices adjusted by demand and special price, the experience bar, out-of-stock marks and tooltips. Not tested live.
+- **Other players' swings:** the server sends no Animate for these. Every swing (hitting air, hitting a mob) arrived as clientbound 0x7b: VarInt entity plus `00 01 06`. It is now read as a 6-tick arm swing. The meaning of the trailing bytes is unknown.
+- **Pickups:** Take Item Entity (clientbound 0x7f) is VarInt collected entity, VarInt collector, VarInt count. Collected items and XP orbs now fly to the collector for 3 ticks, and partial pickups stay. Unit-tested.
+- **Other ids seen** (named, not used): 0x24 pick block, 0x25 pick entity, 0x39 creative slot, 0x0f command suggestion.
+- **Skins:** in this session the server sent a `textures` property for both players, and the user confirmed the WebCraft player showed the real skin. Live.
+
+## Pass 9 (2026-11-29, after the seventh play test)
+
+- **Biome colours:** chunk biomes are now kept. Grass, foliage, dry foliage and water are tinted per biome from `textures/colormap` and the biome registry, with a 5×5 blend. This covers the red `dappled_forest` grass and the bush. Unit-tested; checked live in the test client.
+- **Plants and blocks:**
+  - `red_shrub` is now a cross model, so there are no see-through cubes.
+  - New models: end rod (collision 6..10, which was the cause of the kick), end portal and frame (eye), nether portal, dragon egg and brewing stand. The shelf mushroom shape is approximate.
+  - Painting and item frame sides now use the back texture.
+- **Translucent:** liquids are drawn first. Nearby sections (up to 48 blocks) sort their quads back to front, so flowing water over ice is visible. Not re-tested live.
+- **Movement:** all of these are unit-tested for sprinting only; the rest have not been tested live.
+  - Hunger sprint rule (food > 6 or may fly), with a new unit test.
+  - Sprint-swimming and the crawl pose (0.6 high) under trapdoors.
+  - Levitation, slow falling and jump boost effects (update_mob_effect 0x87 / remove 0x4f).
+  - Speed attribute (26).
+  - Elytra gliding: a jump in mid-air with an elytra sends Player Command 6.
+- **Combat:** holding attack on air no longer repeats swings. Creepers flash and swell (entity data). Unit and fixture only.
+- **Mob models:** new models for wolf, cat/ocelot, horse family, bat, turtle, axolotl, shulker (lid by peek), blaze (rotating rods) and lead knot. The polar bear upper body and enderman pivots are fixed. All were checked by rendering locally placed entities in the test client.
+  - **Still box-only:** ender dragon, rabbit (layout unknown), sulfur cube, shulker bullet, ghast, bee, panda, goat, guardian, phantom, strider, hoglin, dolphin, parrot, frog, camel, sniffer, warden, breeze, allay, armadillo, creaking and copper golem.
+- **Players:**
+  - Nametags come from Player Info Update (0x44, 8 actions, decoded from captures).
+  - Skins are fetched through the bridge (`GET /skin/<hash>`, textures.minecraft.net only) when the server sends a `textures` property. The test server sends none, so this is unverified live.
+- **Rendering:** XP orbs and thrown items (snowball, egg, ender pearl, …) are drawn as camera-facing sprites. Potion icons now composite the liquid overlay.
+- **Items:** the data component table was re-measured live (117 ids) and readers were added. 1904/1904 captured item packets now decode, including the End city chest loot that caused "needed 4 bytes, have 0".
+- **FPS:** from 5193 telemetry seconds, the median is 60 fps and p10 is 56. Only 3 frames took over 50 ms; the long gaps were the tab in the background.
+- **Not done (needs a real-client capture):** the entity Interact packet (item frames, unleash, leading), villager trading (merchant offers), and other players' swing/mining.
+
+## Pass 8 (2026-11-30, after the sixth play test)
+
+- **Shulker kicks (4 in the capture):** a shulker at 53,81,51 faces up; its opening/closing lid (Block Event 0x07, live capture) grows its collision 0.5 block upward, onto the path. The client now tracks lids (0.1 per tick, opening started on our own click, closing held 2 ticks) and collides with them. Not re-tested live.
+- **Players:** limb animation interpolated per frame with vanilla's walk formula and the idle arm bob. Skins: the server sends no skin data and both players have offline (v3) UUIDs, so vanilla also shows default skins; real skins would need a Mojang name lookup (not done, needs the user's OK). No swing/mining packets of other players exist in any capture yet.
+- **FPS tracker:** the client sends a per-second report and a breakdown for every frame over 80 ms; the bridge writes them into the capture (`dir: "client"`). Summary: `npx tsx tools/live/perf.ts`.
+- **Fixed:** campfire food (block entity type 32, Items only); animated textures were never served (`.mcmeta` was blocked by the dev server); smoke drawn after the translucent world; water sides inset (no z-fight with snow layers) and skipped against ice/glass; right-clicks on entities no longer use the block behind (frames stopped breaking); drag-placing shows the split live.
+- **Signs:** the captured sign data literally says "WORDSWORDSWORDS" / "Blank -->"; rendered with textures/font/ascii.png.
+- **Not done:** entity Interact packet (frames, unleash), mob models for animals without one, other players' swing/mining (needs a capture).
+
+## Pass 7 (2026-11-29, after the fifth play test)
+
+Evidence as before: **unit**, **live (capture)** = layout confirmed in recorded packets, **live (render)** = looked at in a test client (blocks placed client-side only).
+
+- **Fixed regressions from pass 6:** the breaking-crack overlay used the old vertex packing (now drawn again); lead knots were lit from the block under them (black); water quads were drawn twice in the unculled translucent pass (too dark), and water was drawn after ice in the same section (showed through ice). Water is now first in each section's translucent list.
+- **Performance:** padded block and light copies read each column once (0.14 ms per section in a benchmark); particles capped at 1,000, culled behind the camera and beyond 48 blocks; mobs behind the camera are not built. Texture mipmaps (lower resolution far away) were already on.
+- **Animated textures:** every block texture with a `.mcmeta` animates (water, lava, fire, campfire fire and logs, sculk, portals...), frame timing from the mcmeta; only the animated layer and its mip levels are updated. **live (render)**
+- **Flowing water:** the flowing texture is turned downhill from the surface slope (vanilla LiquidBlockRenderer UVs); level water uses the still texture. Waterlogged blocks and seagrass/kelp have water drawn around them. **unit** + **live (render)**
+- **Models:** glow lichen, sculk vein, vines and resin clumps as planes on their faces; sculk sensors (half-height base with tendrils); cows have the 26.x nose; mooshrooms carry their mushrooms (vanilla offsets). **live (render)** (mooshroom, sculk sensor)
+- **Items:** torches, levers, ladders, rails and similar are flat items from the block texture; held/dropped block items have each face's own texture; inventory block icons use the vanilla GUI angle (east face left, north face right).
+- **Screens:** the game's bitmap font (`textures/font/ascii.png`, vanilla glyph widths) for counts, titles, tooltips, the XP level and sign text (sign text decoded from captures was already right); furnace/smoker/blast furnace flame and arrow from Set Container Property (0x13, **live (capture)**); drag-placing (quick craft, mode 5) with left/right drag. **unit** (drag split)
+- **Player and mobs:** body rotation computed client-side (vanilla tickHeadTurn: follows movement, dragged when the head turns past 50 degrees), so heads no longer spin through bodies; arm swing from the Animate packet (0x02; animation 1 is inferred to be the main-hand swing in 26.3); crouch pose (body tilt, legs back, head down); arm raised when holding an item; villagers show their biome and profession outfits and level badge (villager data serializer 18, **live (capture)**); cow variant serializers 23/24 no longer stop entity data.
+- **Gameplay view:** sprint/fly FOV and bow zoom (vanilla FOV modifier, eased); vanilla eating animation; food can't be eaten with a full hunger bar (except golden apples, chorus fruit, drinks, creative).
+- **Time:** the 26.3 time sync usually carries no clocks; the clocks now run locally at their rate, and the clock item and sky follow the overworld clock. **live (capture)**
+- **Campfires** show the items cooking on them (block entity Items, vanilla CampfireRenderer placement). Item frames turn their item by its rotation.
+- **Not possible from here:** other players' skins: the server sends no skin data (none of 172 captured Player Info packets has a textures property), so default skins by UUID are correct for this server. Right-clicking entities (placing into frames, rotating, unleashing, trading) still needs a capture of the Interact packet. Axolotl and sulfur cube models are not done yet.
+
+## Pass 6: lighting (2026-11-29)
+
+- **Light data:** chunk packets carry sky and block light per section. In 26.3 the four light masks are a byte count plus little-endian bytes (not longs): every chunk in six captures (2,400+) now decodes with no bytes left over, and the number of set bits matches the arrays sent. **live (captures)** + **unit**
+- **Storage:** nibble arrays per section (`world/light.ts`). Sections without sky data read like vanilla: the bottom layer of the next section above with data, or 15 under open sky.
+- **Light engine (`world/lightEngine.ts`):** the captures contain no Update Light packets when blocks change, so (like the vanilla client) light is recomputed locally after every block change: remove, then spread again, for sky and block light; sky 15 falls straight down through clear blocks; leaves, water, ice, cobweb, slime and honey dim by one more. Emission values per block state follow vanilla (torch 14, glowstone 15, redstone torch 7, candles 3 per candle, ...). Update Light is still handled if a server sends it. **unit**
+- **Rendering:** smooth lighting per face corner (average of the clear cells around the corner, like ambient occlusion), a vanilla-style lightmap (f / (4 - 3f), sky scaled by time of day, slightly warm block light, default gamma), the same curve on the CPU for entities, signs, smoke and the hand. **unit** + **live (render)**: a closed test room and a 24-block tunnel built client-side only, and daylight terrain.
+- **Not done:** light does not flicker; the nether and end (no sky light sent) are lit as open sky times the dimension brightness.
+
+## Pass 5 (2026-11-29, after the fourth play test)
+
+Evidence: **unit** for every item marked so; **live (render)** means I placed the blocks client-side only (not sent to the server) in a test client connected to the real server, and looked at them with a dev camera (`window.webcraft.game.devCamera`, dev builds only).
+
+- **Captures without the proxy:** the bridge records every connection it relays when `bridge.config.json` has `"captureDir"` (one JSON-lines file per bridge run in `tools/live/data/captures`). `tools/live/replaykick.ts` replays the newest capture by default. **live**
+- **Slab kick (captured):** WebCraft crouched one tick early and stepped under a 1.5-high slab while the server still used the standing box. The pose now updates at the end of the tick (vanilla `updatePlayerPose`). **unit** (regression test of the captured spot)
+- **Chat:** Player Chat and Disguised Chat are decoded (layout from live captures) and shown with the server's chat-type format, so your own and others' messages appear. **unit** (byte-exact on a captured packet)
+- **Translations:** a small English table for container titles ("Chest", "Large Chest", ...), chat formats, joins and common deaths. Other keys still show as `key [args]`. **unit**
+- **Sprint:** double-tap W follows vanilla `sprintTriggerTime` (a 7-tick window, checked per tick); glancing collisions no longer cancel sprinting (vanilla `minorHorizontalCollision`). Double-tap was confirmed live before the rework; the reworked logic is not live-tested yet.
+- **Block movement properties:** slime bounces (not while sneaking) and is sticky, beds bounce at 0.66, ice/packed/blue ice are slippery, soul sand and honey slow you, honey lowers jumps. **unit**
+- **Items:** durability bar (vanilla colours, shown once damaged) instead of "(damage N)"; vanilla-style tooltips with rarity colour, enchantments (from the server's enchantment registry), lore, and attack damage/speed or armour per item; English item names. Values for durability, damage and armour are hand-written vanilla defaults. Not live-checked.
+- **Item frames:** the hit box was centred on the block corner (frames arrive at block coordinates) and so hit the neighbouring frame; it is now the vanilla frame box against the wall. Right-clicking entities (placing items in frames, trading) still needs the Interact packet layout, which has not been captured.
+- **Compasses and clocks** animate in frames, hands and inventories (spawn from Set Default Spawn Position, layout from a live capture; death location from Login/Respawn).
+- **Block models:** a vanilla-style element model (cuboids, per-face texture/UV/rotation, element rotation, blockstate x/y), baked into the section meshes; vertex positions now 1/256 block. Used for torches (full planes with the redstone glow ring), wall torches (22.5° tilt), candles (all sides, wicks), chains (crossed planes), campfires (logs, coals, fire), anvils (with `anvil_top`), piston heads and bases, redstone dust (dot, lines, up the wall, tinted by power), and chests (the block-entity model with the entity chest textures cropped per face; single and double). **unit** + **live (render)**
+- **Particles:** vanilla ambient emitters (667 random samples within 16 and 32 blocks per tick): torch flame and smoke, redstone torch dust, candle small flames, campfire lava pops and cosy smoke. **live (render)**
+- **Water:** surfaces use vanilla corner-height averaging, so neighbouring levels meet without the steps and gaps; surfaces and sides are drawn from both sides. **unit** + **live (render)**
+- **Leads:** Set Entity Link is 0x66 (found in five captures: leashed cows held by leash knots and players). Leash knots use their model and texture; leads are drawn like vanilla's leash renderer. **live (render)**
+- **View:** walking bob, hurt tilt and death tilt as in vanilla GameRenderer (bobView, bobHurt; the hurt direction is not known yet, so the tilt always rolls the same way); air bubbles above the food bar. Not live-checked.
+- **Still missing:** the Interact packet (frames, villagers), the hurt direction packet.
+
+## Pass 4 (2026-11-29, after the third play test)
+
+- **Item textures:** `textures/item` (832 files) is now used for icons, held items and dropped items. A few items use aliases, such as `clock_00` and `crossbow_standby`, and leather armour is tinted. 1,025 block items have no item texture of their own. They are drawn as isometric 3D block icons and as 3D block models in hands and on the ground. Fences, walls, gates, buttons and pressure plates use their inventory shapes.
+- **Dropped items and projectiles** are simulated on the client like vanilla: spawn velocity (now decoded from Add Entity) and Set Entity Motion, then gravity, drag and landing on blocks. Server position packets still correct them.
+- **Slimes and sulfur cubes bounce:** the vertical deltas of move packets with kind byte 1/2 are now applied.
+- **Breaking overlay** uses the included `destroy_stage_0..9` textures.
+- **Item frames:** the frame texture on the back, with a birch border. That texture is now loaded; it was missing before.
+- **Bamboo fences and gates** use bamboo planks.
+- **Candles** have wicks, and lit candles use the lit texture.
+- **Eating, drinking, bows, shields:** Use Item is sent once while the button is held, instead of every 4 ticks, which restarted eating on the server. Release Use (player action 6) is sent for bows, crossbows and tridents; that status is UNVERIFIED. First-person eating bob added.
+- **Own damage:** a red screen flash when health drops.
+- **Movement kicks, found with a capture of WebCraft itself** (`tools/live/data/capture-webcraft.jsonl`, replayed with `tools/live/replaykick.ts`):
+  - **Fence kick:** lit candles stood on top of the fences. Vanilla candles have collision, and two candles reach x = 72.6875, past the fence post. WebCraft gave candles no collision, so it walked 0.06 blocks further than the server allowed. The server teleported it back, it did it again, and the server kicked (26.3 kicks on repeated invalid moves). Candles now use the vanilla candle shapes. In the replay, exactly the rejected positions now collide, and the position the server sent the player back to is clear.
+  - **Slab kick, captured** (`tools/live/data/captures/bridge-2026-11-29T09-51-47-631Z.jsonl`): a top slab 1.5 blocks above the floor, with the player flush against its edge. On the tick shift went down, WebCraft switched to the 1.5-high crouching box *before* moving and stepped under the slab. Vanilla updates the pose at the end of the tick, so the server checked that move with the standing box, rejected it and teleported the player back. After a few rejections it kicked. The pose now updates after the move, like vanilla's `updatePlayerPose`, and the player stays crouched while there is no room to stand. Edge back-off follows the sneak key. A regression test rebuilds the captured layout; not yet re-tested live.
+  - **Captures from normal play:** the bridge records every packet it relays when `bridge.config.json` has `"captureDir"` (set to `tools/live/data/captures`, one file per bridge run), so sessions started with `start-webcraft.bat` are captured too. Live-checked with a status ping through a test bridge. `npx tsx tools/live/replaykick.ts` replays the newest one, and checks both the standing and the crouching box.
+  - **Other collision:** every other block's collision is either vanilla's or larger, which stops the player early and is never rejected.
+
+**Still open:** campfire flames (a cross shape inside a box block), the bat model, the 26.x cow face, flame particles, putting items into item frames (needs the Interact packet layout from a capture), and anvil and iron-bar details I can't verify without seeing them.
+
+## Pass 3 (2026-11-29, after the second play test)
+
+- **Item table measured live:** `tools/live/itemgive.ts` gave the op probe account each item with `/give` and read its id from the slot update. **1,653 of 1,654 ids are measured** (stick = 1060, raw_copper_block = 114, ...). Id 1140 (between the axolotl and tadpole buckets) is unknown: the server rejects `nautilus_bucket`. Only the probe's own inventory was touched (`/clear` after each item).
+- **Ghost items:** placing a block and dropping an item now remove it from the hand locally, like the vanilla client. The server sends no slot update for these.
+- **Inventory screen:** its keys are handled in the capture phase, so the E that closes it no longer reopens it. The screen also shows a front view of your skin.
+- **Heads:** entity angles are normalised to −180..180, so heads no longer spin when looking up or down.
+- **Water:** the surface height follows the level (amount 8 − level over 9). Flowing water uses the flow texture. Faces between water of different levels are culled. Water pushes the player along its flow (vanilla's flow rule, 0.014 per tick).
+- **Knockback:** Set Entity Motion for the local player sets its velocity. The 26.x compact velocity format was decoded and checked against 473 live packets; the most common vertical value is −0.0784, which is vanilla's resting value.
+- **Hurt flash:** Damage Event (0x19) turns the entity red for 10 ticks.
+- **Entities:**
+  - Falling blocks are drawn.
+  - Armour on players and mobs (all materials) is drawn.
+  - Sheep wool is drawn in its dye colour (skipped when sheared), and llamas have a model.
+  - Held and dropped items are extruded 3D models.
+  - Held items use vanilla's first- and third-person transforms, and so does the first-person arm.
+- **Blocks:**
+  - Boxes can shift and rotate their texture, which fixes candles, wall torches, lanterns, chains and the tripwire hook.
+  - Redstone dust is red and follows its connections.
+  - The redstone lamp shows its lit texture when powered.
+  - Tripwire strings run along their connections.
+  - Extended pistons have a thin base, and piston heads have a plate and an arm in all 6 directions.
+  - The anvil, campfire and sign shapes follow their state.
+- **Sign text:** read from block-entity data (chunk packets and Block Entity Data 0x06) and drawn as a text panel on standing and wall signs.
+
+**Still open:**
+- **Item textures:** `textures/item` has 2 PNGs.
+- **Player skins:** the server sends no skin data (offline mode), so default skins are correct here.
+- **Cow face:** the 26.x cow model layout is unknown.
+- **Hanging-sign text** isn't drawn.
+- **Llamas** always use the creamy texture.
+- **Projectiles** aren't drawn.
+- **Drag-spreading** items in screens isn't implemented.
+
+## Latest pass (2026-11-28, after the first play test)
+
+Fixed or added (unit-tested; built; live-probed for protocol parts; not yet re-tested by playing):
+
+- **Movement kicks:** fences, walls, panes, stairs, doors, trapdoors, fence gates and ladders now have their real collision shapes (`packages/engine/src/blocks/geometry.ts`). Fences and walls are 1.5 blocks tall, as the server expects. **Ladder/vine climbing** works the vanilla way: speed clamps, sneak to hold, climb when pushing into the ladder or jumping. Climbable blocks come from the server's `minecraft:climbable` tag.
+- **Block shapes and textures:** blocks can now be drawn as several boxes. Fences connect. Stairs have corner shapes. Doors and trapdoors open toward the correct side and use their top/bottom textures. Torches, ladders, buttons, levers, candles, chains, rods, signs, banners, beds and chests now have shapes. State textures cover pistons, dispensers, droppers, observers, furnaces, crops by age, double plants, dripstone/sulfur spikes and more (`blockTextures.ts`). **All 1,365 block texture names resolve to real files in `textures/block`** (`tools/live/missingtex.ts`).
+- **Break timing:** a hardness table and tool rules (type and tier from the server's `mineable/*` and `incorrect_for_*_tool` tags, efficiency, in-air and underwater penalties), recomputed every tick. Snow by hand now takes 0.5 s.
+- **Crack overlay** covers only the block's actual outline boxes.
+- **Arm swing** lasts 300 ms like vanilla. It used to be 6 *frames*.
+- **Entities** (live-verified packet layouts, see `tools/live/entitycheck.ts`): spawn, remove, move (26.x flag-byte layout), rotation, head rotation, position sync, equipment and entity data. Entity type ids were solved from live tags (`entities.generated.ts`).
+- **Entity rendering:** models are written in vanilla model space with the standard box-UV layout: player (wide and slim, with outer layers), zombie types, skeleton types, illagers, villager, witch, creeper, spider, enderman, pig, cow, sheep, chicken, polar bear, iron golem, slime, squid, cod and salmon. Textures use the 26.x paths (`cow_temperate`, `pig_temperate`...). **Item frames** draw with their item, and **paintings** draw at the right size with the variant from the server's `painting_variant` registry. Dropped items spin and bob. Mobs and players hold their main-hand item. Players use the default skin chosen by UUID.
+- **Nametags** show for named entities that have them always visible, or when the entity is under the crosshair.
+- **HUD** uses the real GUI sprites (hotbar, selection, hearts, food, experience, crosshair). Set Experience is now parsed.
+
+**Confirmed by a real-client capture (2026-11-28, `tools/live/data/capture.jsonl`, split with `tools/live/segments.ts`):**
+- **Attack:** the `attack` packet (0x01) carries the VarInt entity id, followed by the arm swing.
+- **Drop:** Player Action status 5 drops one item and 4 drops the stack, with zero position, face and sequence.
+- **Containers:**
+  - Open Screen is 0x3c: window id, menu type (2 = 9×3 chest), then the title.
+  - Container Click is 0x12: window, state id, i16 slot, i8 button, mode, changed slots as hashed stacks, then the carried hashed stack.
+  - Container Close is 0x13 with the window id.
+  - `writeContainerClick` reproduces three captured clicks byte for byte (`containers.test.ts`).
+- **Ladder climbing:** the real client rises 0.1176 blocks per tick with the horizontal-collision flag set, which matches our physics.
+
+**Added from the capture:** inventory (E) and container screens drawn with the real `gui/container` textures. They cover chests of every size, shulker boxes, crafting table, furnaces, dispenser and dropper, hopper, brewing stand, anvil, grindstone, stonecutter, smithing table and enchanting table, with a fallback layout for others.
+- **Controls:** left and right click, shift-click, double-click collect, number keys and F to swap, Q and Ctrl+Q to throw, clicking outside to drop, and Esc or E to close.
+- **Prediction:** plain stacks are predicted locally. Crafting results, shift-clicks, and stacks with components wait for the server's correction.
+- **Not done:** drag-spreading (holding and dragging across slots) isn't implemented.
+
+**Not done yet:**
+- **Water flow levels and water push.**
+- **Arrows and projectiles; bows and other 3D held-item models.**
+- **Real player skins:** the server sends skin URLs, which would need fetching through the bridge.
+- **The sulfur cube model:** its 128×128 texture layout is unknown, so it's drawn as a tinted cube.
+- **Box-only models:** rabbit, wolf, cat, fox, horse, bat and turtle.
+- **Potted plants, mob heads and sign text** are approximate.
+- **Item textures:** `textures/item` has 2 PNGs, so most item icons are still procedural.
+- **Movement packets:** move packets whose "kind" byte is 1 or 2 (about 7%) aren't fully understood; their y is taken from the next sync.
+
+## Changes in this pass (2026-11-28)
+
+- Removed the dependency on `local-data/`, which had been generated from the 26.3 JAR. These are now gone: the `extract-data` and `import-pack` scripts, the JAR-comparison tests, `/local-data/` serving, and the launcher's extraction step.
+- Added a self-contained block-state table (`packages/engine/src/data/blockDefs.ts`). After the live check below it has 1286 blocks and 35,723 states.
+- Added self-contained item and data-component registries (`packages/protocol/src/data/registries.ts`). Items are generated from `data/` plus the live check (`items.generated.ts`).
+- Textures now load from the included `textures/` folder (`/textures/`) and are copied into builds.
+- Update Tags is now parsed in both the configuration and play states. At login the client logs a **block table check** and an **item table check** against the server's tags.
+- Fixed the workspace links in `node_modules/@webcraft/*`. They pointed at an old project folder, which broke the session tests and typecheck. Running `npm install` re-linked them.
+
+## Live check (2026-11-28)
+
+The test server was a hosted Paper/Velocity lobby, then a transfer to a vanilla-like 26.3 backend. `tools/probe.ts` dumped two things:
+
+- the server's tags (`DUMP_TAGS`);
+- a state-id histogram of 329 loaded overworld chunks (`DUMP_STATES`).
+
+Both are saved in `tools/live/data/`, along with the raw `update_recipes` packet (`DUMP_RAW`).
+
+The table was then aligned in two ways:
+
+- **Block order** comes from tags. `tools/live/align.ts` maps every block whose tag membership is predictable onto the server's block ids.
+- **State counts** come from the histogram. Natural terrain is a set of known blocks with characteristic distributions, for example water levels, lava levels, bedrock, ores, geodes, mineshaft fences and rails, and single-face glow lichen. `tools/live/hist.ts`, `range.ts`, `ids.ts` and `blk.ts` show the decoded names.
+
+Result:
+
+- **Block table check: 9/9 tags match.** The table has the server's block count (1286).
+- 0 unknown states and 0 decode errors across 329 chunks.
+- The 31 anchor states in `blockDefs.test.ts` are the live values.
+
+### What was missing (now added, with real names)
+
+Names come from the project's `data/` folder (`data/tags`, `data/loot_table`, worldgen). `tools/live/names.ts` gives each server block id the set of named tags that contain it and matches it to the block names with the same set. **All 1285 tagged server blocks agree with the table.** Block 0 (air) is the only untagged one.
+
+| Addition | Evidence |
+|---|---|
+| **Poplar** wood family: planks, sapling, log (right after mangrove log), stripped log, wood, stripped wood, signs, hanging signs, pressure plate, trapdoor, button, stairs, slab, fence gate, fence, door, shelf, potted sapling | tags (13th member of every `wooden_*` tag) + histogram (+114 states at the sign group) |
+| `red_poplar_leaves`, `orange_poplar_leaves`, `yellow_poplar_leaves` | histogram (+84) + `data/tags/block/leaves.json`; the order of the three follows that file (assumed) |
+| `straw_bed` after the beds | tag signature |
+| `red_shrub` after `bush` | tag signature |
+| `golden_dandelion` after dandelion, plus its pot | tag signature |
+| Wool stairs and slabs, concrete stairs and slabs (16 each) | `wool_stairs`, `wool_slabs`, `concrete_stairs`, `concrete_slabs` |
+| `shelf_mushroom` after cocoa (8 states live; properties assumed to be facing + waterlogged) | tag signature + histogram |
+| **Sulfur** family (sulfur, potent_sulfur, sulfur, polished and brick slab/stairs/wall, chiseled) and **cinnabar** family (13 blocks) after tuff | loot tables (14 vs 13 blocks tells which is which) + histogram (1239 and 1234 states) |
+| `sulfur_spike` after pointed dripstone | `speleothems` tag + histogram |
+| Order fixes: purpur slab, waxed copper blocks before copper ore, cut-copper stairs/slabs grouping, smooth stone before cut red sandstone slab | tags |
+
+### Still uncertain in the block table
+
+- **`note_block`** has 200 more states live than its 23 known instruments give (4 more instruments). Their names and positions are unknown, so they appear as `unknown_1..4` at the end of the list. Only note blocks are affected.
+- **`potent_sulfur`** has 5 states live. `data/` names only the value `wet`, so the other four are `unknown_1..4`.
+- **Order within groups of identical blocks** is assumed. For example, the 13 shelves and the 8 copper blocks before copper ore have identical tags and state counts, so a wrong guess only swaps names inside the group.
+
+## Item table (live: matches)
+
+`packages/protocol/src/data/items.generated.ts` holds 1653 items and is generated by `tools/live/items.ts`:
+
+- **Candidate names per id:** item tags (`data/tags/item` names vs live ids), plus the recipe **property sets** from the live `update_recipes` packet (furnace, blast furnace, smoker and campfire inputs, smithing base/template/addition, brewing), rebuilt by name from `data/recipe`. This pins every tagged id to a group of equal-signature names, and every group balances.
+- **Item names:** `data/tags`, `data/recipe` and `data/loot_table`, the previous list (for creative-only items), and five new spawn eggs (`camel_husk`, `nautilus`, `parched`, `sulfur_cube`, `zombie_nautilus`: new mobs in `data/loot_table/entities`).
+- **Order within groups and untagged runs** follows the previous list. New items are ranked after the block registered before them.
+- **Independent check:** 66 item ids are pinned exactly by constraint-solving the live stonecutter recipes against `data/recipe` (`tools/live/pins.ts`). **The table agrees with all 66.**
+- **Live:** the item table check reports 7/7 tags. This is consistent but not independent, because the table was built from those tags.
+- **Uncertain:** the 14 ids in `UNCERTAIN_ITEM_IDS` sit in runs where the name and slot counts did not reconcile (around netherite horse armor, the buckets, the nautilus armors, totem/shulker shell, nautilus shell / heart of the sea). Order inside large equal-signature groups outside the stonecutter pins (for example dyes, sherds and spawn eggs) follows the previous list and is not independently confirmed.
+
+The session still switches item names and placement prediction off whenever the item check fails.
+
+## Static registries
+
+- Data component types (`DATA_COMPONENT_TYPES`): follows the 1.21.5 layout and is not live-checked. Components added after 1.21.5 are missing. A slot that uses one stops parsing; `decodeContainerContent` keeps the slots it read before that point and reports the error.
+- Items (`ITEMS`): generated, see "Item table" above.
+- Packet IDs (`ids.ts`): from the minecraft.wiki 26.3 page. Earlier sessions tested them live.
+
+## Textures
+
+- The loader, tinting, name mapping and the procedural fallback are unit-tested.
+- **The included `textures/block/` currently holds only 2 PNGs** (`hay_block_side`, `sulfur_spike_up_tip_merge`) plus 102 `.mcmeta` files, and `textures/item/` holds 4 PNGs. Every other block and item uses procedural textures until those PNGs are added to `textures/`.
+- Images become 16×16 texture-array layers. Animated strips use their first frame. Block textures larger than 16 px are scaled down to 16 px, not kept at full size.
+
+## Features
+
+| Feature | Evidence |
+|---|---|
+| VarInt/VarLong, framing, compression, NBT, UUID/position | unit |
+| Handshake, status, login, configuration, play, keep-alive, transfer | unit + fixture + **live** (2026-11-28: lobby → transfer → backend; the probe follows the transfer by hand with `INTENT=3`) |
+| Registry data, Update Tags | unit + **live** (15 tag registries received) |
+| Chunk decoding (palettes), block updates, section updates | unit + fixture + **live** (329 chunks, 0 decode errors, 0 unknown states) |
+| Meshing (greedy, AO, culling), frustum culling, incremental remesh, liquids, boxes/crosses | unit |
+| Movement, collision, jump, sprint, sneak, flight | unit + fixture |
+| Digging, placement, block-change prediction, sequence acks | unit |
+| Inventory sync, hotbar selection | unit (slot ids marked UNVERIFIED in code) |
+| Chat and commands (unsigned) | unit |
+| Death, respawn, dimension change | unit |
+| Bridge (token, allowlist, real sockets) | unit (real `ws` and TCP) |
+| Lighting (server light data + client light engine) | unit + live (render) |
+
+## Approximate geometry
+
+Block shapes come from `blocks/geometry.ts` (boxes, or element models for the blocks listed in pass 5). Blocks not covered there still render as cubes (see `blocks/serverBlocks.ts`).

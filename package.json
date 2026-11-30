@@ -1,0 +1,51 @@
+{
+  "name": "webcraft",
+  "version": "0.1.0",
+  "description": "WebMC: play Minecraft Java Edition 26.3 multiplayer in the browser. Open-source TypeScript/WebGL2 client with a local WebSocket-to-TCP bridge.",
+  "keywords": [
+    "minecraft",
+    "minecraft-java",
+    "minecraft-client",
+    "web-client",
+    "browser-game",
+    "webgl2",
+    "voxel",
+    "typescript",
+    "minecraft-protocol",
+    "protocol-777",
+    "26.3",
+    "websocket",
+    "bridge"
+  ],
+  "homepage": "https://github.com/alynspecter/WebMC#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/alynspecter/WebMC.git"
+  },
+  "bugs": {
+    "url": "https://github.com/alynspecter/WebMC/issues"
+  },
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev -w @webcraft/client",
+    "build": "npm run build -w @webcraft/client",
+    "preview": "npm run preview -w @webcraft/client",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "bridge": "tsx packages/bridge/src/cli.ts",
+    "import-assets": "tsx packages/bridge/src/importAssets.ts",
+    "fixture": "tsx tools/fixture-server.ts",
+    "probe": "tsx tools/probe.ts"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0",
+    "vitest": "^5.1.2"
+  }
+}

@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>WebCraft</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <canvas id="view"></canvas>
+
+    <div id="hud" hidden>
+      <div id="labels"></div>
+      <div id="damage-flash"></div>
+      <div id="crosshair"></div>
+      <div id="stats"></div>
+      <div id="held-name"></div>
+      <canvas id="gui"></canvas>
+      <div id="chat-log"></div>
+      <input id="chat-input" maxlength="256" autocomplete="off" spellcheck="false" hidden />
+      <pre id="debug" hidden></pre>
+      <div id="loading" hidden>Loading terrain…</div>
+    </div>
+
+    <div id="screen-connect" class="screen">
+      <div class="panel">
+        <h1>WebCraft</h1>
+        <p class="sub">Browser client for Java Edition 26.3 servers (protocol 777) · offline mode</p>
+        <label>Bridge URL <input id="f-bridge" value="ws://127.0.0.1:8787" /></label>
+        <label>Bridge token <input id="f-token" placeholder="printed by npm run bridge" /></label>
+        <div class="row">
+          <label class="grow">Server host <input id="f-host" value="localhost" /></label>
+          <label class="port">Port <input id="f-port" value="25565" /></label>
+        </div>
+        <label>Username <input id="f-user" value="Player" maxlength="16" /></label>
+        <label>Render distance <input id="f-rd" type="number" min="2" max="32" value="8" /></label>
+        <label>Render scale
+          <select id="f-scale">
+            <option value="1">100% (sharp)</option>
+            <option value="0.75">75% (faster)</option>
+            <option value="0.5">50% (fastest)</option>
+          </select>
+        </label>
+        <div class="row">
+          <button id="b-status" class="secondary">Ping server</button>
+          <button id="b-connect">Connect</button>
+        </div>
+        <p id="connect-msg" class="msg"></p>
+      </div>
+    </div>
+
+    <div id="screen-container" class="screen container" hidden><canvas id="container-canvas"></canvas></div>
+
+    <div id="screen-pause" class="screen" hidden>
+      <div class="panel">
+        <h2>Paused</h2>
+        <p class="sub">Click Resume to capture the mouse. Esc releases it.</p>
+        <button id="b-resume">Resume</button>
+        <button id="b-disconnect" class="secondary">Disconnect</button>
+      </div>
+    </div>
+
+    <div id="screen-dead" class="screen dead" hidden>
+      <div class="panel">
+        <h2>You died</h2>
+        <button id="b-respawn">Respawn</button>
+      </div>
+    </div>
+
+    <div id="screen-coc" class="screen" hidden>
+      <div class="panel wide">
+        <h2>Server Code of Conduct</h2>
+        <pre id="coc-text"></pre>
+        <div class="row">
+          <button id="b-coc-accept">Acknowledge</button>
+          <button id="b-coc-decline" class="secondary">Disconnect</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="screen-disconnected" class="screen" hidden>
+      <div class="panel">
+        <h2>Disconnected</h2>
+        <p id="disconnect-reason" class="msg"></p>
+        <button id="b-back">Back</button>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
