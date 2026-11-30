@@ -19,8 +19,10 @@ import {
   type MovementInput,
   type RayHit,
   type SectionMesh,
+  registerLayerModels,
+  type EntityLayersFile,
 } from "@webcraft/engine";
-import { DATA_COMPONENT_TYPES, GAME_VERSION, ITEMS, PROTOCOL_VERSION, ProtocolConnection, queryStatus, streamZlib, textToPlain, type DecodedChunk } from "@webcraft/protocol";
+import { DATA_COMPONENT_TYPES, ENTITY_TYPES, GAME_VERSION, ITEMS, PROTOCOL_VERSION, ProtocolConnection, queryStatus, streamZlib, textToPlain, type DecodedChunk } from "@webcraft/protocol";
 import { ServerSession, type ItemData } from "@webcraft/session";
 import { connectViaBridge } from "./bridgeTransport";
 import { Hud } from "./hud";
@@ -61,6 +63,16 @@ async function loadAssets(): Promise<Assets> {
     return null;
   });
   if (pack) console.info(`Textures: ${pack.blocks.size} block textures, ${pack.items.size} item icons`);
+  // Entity models extracted from the game JAR by the import (assets/models); hand-made models stay.
+  try {
+    const res = await fetch("/models/entity_layers.json");
+    if (res.ok) {
+      const added = registerLayerModels((await res.json()) as EntityLayersFile, ENTITY_TYPES, pack?.entityTextures ?? new Set());
+      console.info(`Entity models from the game JAR: ${added.length} types (${added.join(", ")})`);
+    }
+  } catch (e) {
+    console.warn(`Entity models not loaded: ${(e as Error).message}`);
+  }
   const renderer = new WorldRenderer(canvas, registry.textureNames(), pack?.blocks);
   if (pack) renderer.setAnimations([...pack.animated].map(([name, a]) => ({ name, ...a })));
   const table = registry.buildRenderTable((n) => renderer.textureLayer(n));

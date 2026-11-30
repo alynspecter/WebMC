@@ -10,14 +10,20 @@ export interface Cube {
   s: [number, number, number];
   uv: [number, number];
   mirror?: boolean;
-  /** Grow the cube by this many pixels on every side (outer layers). */
-  grow?: number;
+  /** Grow the cube by this many pixels on every side (outer layers), or per axis [x, y, z]. */
+  grow?: number | [number, number, number];
+  /** Only these faces (0 down, 1 up, 2 west, 3 north, 4 east, 5 south); all when absent. */
+  faces?: number[];
+  /** Texture scale (the game's texScale): the UV layout is computed for a texture this many times larger. */
+  ts?: [number, number];
 }
 
 export interface Part {
   /** Pivot (PartPose offset) and rest rotation (radians, applied Z·Y·X like vanilla). */
   at: [number, number, number];
   rot?: [number, number, number];
+  /** Part scale (the game's PartPose scale), applied after the rotation. */
+  scale?: [number, number, number];
   cubes: Cube[];
   role?: Role;
   children?: Part[];
@@ -472,9 +478,18 @@ const SHADE = { down: 0.5, up: 1, north: 0.8, south: 0.8, west: 0.6, east: 0.6 }
  */
 function pushCube(out: number[], cube: Cube, xf: (p: V3) => V3, texW: number, texH: number, uvOverride?: [number, number, number, number], only?: (face: number) => boolean): void {
   const g = cube.grow ?? 0;
-  let x0 = cube.o[0] - g, x1 = cube.o[0] + cube.s[0] + g;
-  const y0 = cube.o[1] - g, y1 = cube.o[1] + cube.s[1] + g;
-  const z0 = cube.o[2] - g, z1 = cube.o[2] + cube.s[2] + g;
+  const gx = typeof g === "number" ? g : g[0], gy = typeof g === "number" ? g : g[1], gz = typeof g === "number" ? g : g[2];
+  if (cube.ts) {
+    texW *= cube.ts[0];
+    texH *= cube.ts[1];
+  }
+  if (cube.faces && !only) {
+    const faces = cube.faces;
+    only = (f) => faces.includes(f);
+  }
+  let x0 = cube.o[0] - gx, x1 = cube.o[0] + cube.s[0] + gx;
+  const y0 = cube.o[1] - gy, y1 = cube.o[1] + cube.s[1] + gy;
+  const z0 = cube.o[2] - gz, z1 = cube.o[2] + cube.s[2] + gz;
   if (cube.mirror) [x0, x1] = [x1, x0];
   const A: V3 = [x0, y0, z0], B: V3 = [x1, y0, z0], C: V3 = [x1, y1, z0], D: V3 = [x0, y1, z0];
   const E: V3 = [x0, y0, z1], F: V3 = [x1, y0, z1], G: V3 = [x1, y1, z1], H: V3 = [x0, y1, z1];
@@ -577,13 +592,14 @@ function mul34(a: Float64Array, b: Float64Array, out: Float64Array): void {
   }
 }
 
-/** translate(at) · Rz(r2) · Ry(r1) · Rx(r0). */
-function partMatrix(at: readonly number[], r0: number, r1: number, r2: number, out: Float64Array): void {
+/** translate(at) · Rz(r2) · Ry(r1) · Rx(r0) · scale(sc). */
+function partMatrix(at: readonly number[], r0: number, r1: number, r2: number, out: Float64Array, sc?: readonly number[]): void {
   const cx = Math.cos(r0), sx = Math.sin(r0), cy = Math.cos(r1), sy = Math.sin(r1), cz = Math.cos(r2), sz = Math.sin(r2);
-  // Rz·Ry·Rx
-  out[0] = cz * cy; out[1] = cz * sy * sx - sz * cx; out[2] = cz * sy * cx + sz * sx; out[3] = at[0];
-  out[4] = sz * cy; out[5] = sz * sy * sx + cz * cx; out[6] = sz * sy * cx - cz * sx; out[7] = at[1];
-  out[8] = -sy; out[9] = cy * sx; out[10] = cy * cx; out[11] = at[2];
+  const kx = sc?.[0] ?? 1, ky = sc?.[1] ?? 1, kz = sc?.[2] ?? 1;
+  // Rz·Ry·Rx, columns scaled.
+  out[0] = cz * cy * kx; out[1] = (cz * sy * sx - sz * cx) * ky; out[2] = (cz * sy * cx + sz * sx) * kz; out[3] = at[0];
+  out[4] = sz * cy * kx; out[5] = (sz * sy * sx + cz * cx) * ky; out[6] = (sz * sy * cx - cz * sx) * kz; out[7] = at[1];
+  out[8] = -sy * kx; out[9] = cy * sx * ky; out[10] = cy * cx * kz; out[11] = at[2];
 }
 
 function emitPart(rp: RestPart, parent: Float64Array, pose: Pose, out: Float32Array, at: { o: number }): void {
@@ -591,7 +607,7 @@ function emitPart(rp: RestPart, parent: Float64Array, pose: Pose, out: Float32Ar
   const extra = part.role ? pose[part.role] : undefined;
   const pivot = (part.role && pose.at?.[part.role]) || part.at;
   const local = new Float64Array(12);
-  partMatrix(pivot, (part.rot?.[0] ?? 0) + (extra?.[0] ?? 0), (part.rot?.[1] ?? 0) + (extra?.[1] ?? 0), (part.rot?.[2] ?? 0) + (extra?.[2] ?? 0), local);
+  partMatrix(pivot, (part.rot?.[0] ?? 0) + (extra?.[0] ?? 0), (part.rot?.[1] ?? 0) + (extra?.[1] ?? 0), (part.rot?.[2] ?? 0) + (extra?.[2] ?? 0), local, part.scale);
   const m = new Float64Array(12);
   mul34(parent, local, m);
   const v = rp.verts;

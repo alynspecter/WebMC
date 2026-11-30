@@ -85,6 +85,7 @@ WebMC ships no Mojang files. `npm run import-assets` reads your own `26.3.jar` a
 |---|---|---|
 | `assets/minecraft/textures/` | `assets/textures/` | Blocks, items, mobs, GUI, font, particles |
 | `data/minecraft/` | `assets/data/` | Developer tools only |
+| Mob model geometry (built in the game's code) | `assets/models/entity_layers.json` | Mob, boat and minecart models |
 
 It looks for the JAR in this order:
 
@@ -99,6 +100,8 @@ It looks for the JAR in this order:
 Other options:
 - `--force`: re-imports even if assets are already there.
 - `--check`: only reports whether they are.
+
+Mob models aren't stored as files in the JAR: the game builds them in code. The importer reads that code from your JAR and runs it in a small built-in bytecode interpreter, which produces each model's parts, pivots and cubes exactly as the game defines them. Nothing from the JAR is decompiled or saved as code, and nothing is uploaded.
 
 Without imported assets the client still runs, using generated placeholder textures.
 

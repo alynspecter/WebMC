@@ -7,6 +7,23 @@ import { resolve, normalize, sep } from "node:path";
  * start) into assets/textures. Served at /textures/, so client paths do not depend on the folder.
  */
 const texturesDir = resolve(import.meta.dirname, "../../assets/textures");
+/** Entity model layers extracted from the game JAR by the same import (assets/models). */
+const modelsDir = resolve(import.meta.dirname, "../../assets/models");
+
+/** Every PNG under textures/entity, as paths relative to it without ".png" (cow/cow, bat/bat, ...). */
+function listEntityTextures(): string[] {
+  const out: string[] = [];
+  const walk = (dir: string, rel: string) => {
+    if (!existsSync(dir)) return;
+    for (const f of readdirSync(dir)) {
+      const p = resolve(dir, f);
+      if (statSync(p).isDirectory()) walk(p, `${rel}${f}/`);
+      else if (f.endsWith(".png")) out.push(`${rel}${f.slice(0, -4)}`);
+    }
+  };
+  walk(resolve(texturesDir, "entity"), "");
+  return out.sort();
+}
 
 function listPngs(kind: "block" | "item"): string[] {
   const dir = resolve(texturesDir, kind);
@@ -18,7 +35,7 @@ function listPngs(kind: "block" | "item"): string[] {
 }
 
 function manifest(): string {
-  return JSON.stringify({ name: "WebCraft textures", description: "assets/textures (imported from the game JAR)", block: listPngs("block"), item: listPngs("item") });
+  return JSON.stringify({ name: "WebCraft textures", description: "assets/textures (imported from the game JAR)", block: listPngs("block"), item: listPngs("item"), entity: listEntityTextures() });
 }
 
 /**
@@ -27,6 +44,18 @@ function manifest(): string {
  */
 function texturesPlugin(): Plugin {
   const handler = (req: { url?: string }, res: { statusCode: number; setHeader(k: string, v: string): void; end(b?: string | Buffer): void }, next: () => void) => {
+    if (req.url?.startsWith("/models/")) {
+      const rel = decodeURIComponent(req.url.slice("/models/".length).split("?")[0]);
+      const file = normalize(resolve(modelsDir, rel));
+      if (!file.startsWith(modelsDir + sep) || !existsSync(file) || !file.endsWith(".json")) {
+        res.statusCode = 404;
+        res.end("not found");
+        return;
+      }
+      res.setHeader("content-type", "application/json");
+      res.end(readFileSync(file));
+      return;
+    }
     if (!req.url?.startsWith("/textures/")) return next();
     const rel = decodeURIComponent(req.url.slice("/textures/".length).split("?")[0]);
     if (rel === "manifest.json") {
@@ -59,6 +88,7 @@ function texturesPlugin(): Plugin {
         }
       };
       if (existsSync(texturesDir)) walk(texturesDir, "");
+      if (existsSync(modelsDir)) for (const f of readdirSync(modelsDir)) if (f.endsWith(".json")) this.emitFile({ type: "asset", fileName: `models/${f}`, source: readFileSync(resolve(modelsDir, f)) });
     },
   };
 }

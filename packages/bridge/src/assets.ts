@@ -11,6 +11,10 @@
  * Every textures directory also gets a `_list.json` ({"directories": [...], "files": [...]}),
  * the directory listing format the project's texture folder has always had.
  *
+ * Entity model geometry is not stored as data in the JAR (the game builds it in code), so the
+ * importer runs the game's own layer definitions from the JAR's classes in a small bytecode
+ * interpreter and writes the resulting part trees to assets/models/entity_layers.json.
+ *
  * The JAR is located from, in order: an explicit path (--jar, bridge.config.json "minecraftJar",
  * WEBCRAFT_MINECRAFT_JAR), then the launcher's default place for version 26.3.
  */
@@ -18,6 +22,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, wri
 import { homedir, platform } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { inflateRawSync } from "node:zlib";
+import { extractEntityLayers } from "./entityModels";
 
 export const GAME_VERSION = "26.3";
 
@@ -118,7 +123,37 @@ export interface ImportResult {
   textures: number;
   data: number;
   lists: number;
+  /** Entity model layers extracted from the JAR's classes (0 if that step failed). */
+  layers: number;
   ms: number;
+}
+
+const LAYERS_FILE = join("models", "entity_layers.json");
+
+/** Writes entity model layers from the JAR into `dir/models/`. Returns the layer count, or throws. */
+function writeEntityLayers(zip: Buffer, entries: ReturnType<typeof zipEntries>, dir: string, log: (s: string) => void): number {
+  const classes = new Map(entries.filter((e) => e.name.endsWith(".class")).map((e) => [e.name.slice(0, -6), e]));
+  const r = extractEntityLayers((name) => {
+    const e = classes.get(name);
+    return e ? zipRead(zip, e) : null;
+  });
+  const out = join(dir, LAYERS_FILE);
+  mkdirSync(dirname(out), { recursive: true });
+  writeFileSync(out, JSON.stringify(r.file));
+  const n = Object.keys(r.file.layers).length;
+  log(`Extracted ${n} entity model layers in ${(r.ms / 1000).toFixed(1)} s`);
+  return n;
+}
+
+/** True if the entity model layers have been extracted. */
+export function entityLayersPresent(root: string): boolean {
+  return existsSync(join(root, ASSETS_DIR, LAYERS_FILE));
+}
+
+/** Extracts only the entity model layers (assets already imported without them). */
+export function importEntityLayers(jarPath: string, root: string, log: (s: string) => void = () => {}): number {
+  const zip = readFileSync(jarPath);
+  return writeEntityLayers(zip, zipEntries(zip), join(root, ASSETS_DIR), log);
 }
 
 /** True if assets/ holds an import (the stamp, and textures/block present). */
@@ -161,10 +196,18 @@ export function importAssets(jarPath: string, root: string, log: (s: string) => 
     counts[tree.to]++;
   }
   const lists = writeDirectoryLists(join(tmp, "textures"));
-  writeFileSync(join(tmp, STAMP), JSON.stringify({ jar: jarPath, version: GAME_VERSION, textures: counts.textures, data: counts.data, at: new Date().toISOString() }, null, 2));
+  // Model geometry is optional: a failure here (an unexpected game build) must not stop the
+  // textures from being used; the client then keeps its own models.
+  let layers = 0;
+  try {
+    layers = writeEntityLayers(zip, entries, tmp, log);
+  } catch (e) {
+    log(`Warning: entity models could not be extracted (${(e as Error).message}); using built-in models.`);
+  }
+  writeFileSync(join(tmp, STAMP), JSON.stringify({ jar: jarPath, version: GAME_VERSION, textures: counts.textures, data: counts.data, layers, at: new Date().toISOString() }, null, 2));
   rmSync(dest, { recursive: true, force: true });
   renameSync(tmp, dest);
-  const r = { jar: jarPath, textures: counts.textures, data: counts.data, lists, ms: Date.now() - t0 };
+  const r = { jar: jarPath, textures: counts.textures, data: counts.data, lists, layers, ms: Date.now() - t0 };
   log(`Imported ${r.textures} texture files and ${r.data} data files from ${jarPath} in ${(r.ms / 1000).toFixed(1)} s`);
   return r;
 }
@@ -193,6 +236,17 @@ export function ensureAssets(root: string, opts: { jar?: string | null; force?: 
   const log = opts.log ?? (() => {});
   if (!opts.force && assetsPresent(root)) {
     const info = importInfo(root);
+    // Imported before model extraction existed: add the models from the same JAR.
+    if (!entityLayersPresent(root)) {
+      const jar = info?.jar && existsSync(info.jar) ? info.jar : findJar(opts.jar, opts.searchDefaults ?? true).path;
+      if (jar) {
+        try {
+          importEntityLayers(jar, root, log);
+        } catch (e) {
+          log(`Warning: entity models could not be extracted (${(e as Error).message}); using built-in models.`);
+        }
+      }
+    }
     return { ok: true, message: `Assets: ${info?.textures ?? "?"} textures imported from ${info?.jar ?? "a game JAR"}` };
   }
   const found = findJar(opts.jar, opts.searchDefaults ?? true);

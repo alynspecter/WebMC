@@ -45,6 +45,16 @@ The JAR path comes from, in order:
 3. the `WEBCRAFT_MINECRAFT_JAR` environment variable;
 4. the launcher's default `versions/26.3/26.3.jar` (Windows, macOS, Linux).
 
+**Entity models.** Mob geometry isn't stored as data in the JAR; the game builds it in code (`LayerDefinitions.createRoots`). `packages/bridge/src/jvm/` holds the tools that read it:
+- a class-file reader and a small bytecode interpreter;
+- the interpreter runs that method from the JAR's own classes. Library classes are small stand-ins, and calls into anything else (codecs, rendering) return an inert value and are logged.
+
+`packages/bridge/src/entityModels.ts` writes the resulting part trees to `assets/models/entity_layers.json` (361 layers for 26.3, in about 1 s). The format is model space, the same one as the hand-made models: parts with pivot, Z·Y·X rotation and scale, and cubes with origin, size, UV, mirror, per-axis grow, texture scale and visible faces.
+
+The client fetches that file at `/models/` and registers a model (`engine/src/entity/layerModels.ts`) for every entity type that has no hand-made one. It maps the game's part names (`head`, `right_hind_leg`, ...) to animation roles and picks the texture from the imported entity textures.
+
+The hand-made models stay in use: they carry extra rendering logic. They match the extracted cubes, apart from a few texture-mirror flags.
+
 The reader is a small built-in ZIP parser (stored and deflate entries). It skips names that would escape the folder, writes to a temporary folder and swaps it in when done, and leaves a `.imported.json` stamp with the source and file counts.
 
 ## Textures

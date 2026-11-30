@@ -17,6 +17,32 @@ Evidence levels:
 - **fixture**: works against `tools/fixture-server.ts`. This fixture uses our own encoders, so it only proves the client agrees with itself.
 - **live**: confirmed against a real server.
 
+## Pass 14: mob models from the player's JAR (2026-11-30)
+
+- **Why only some mobs had models:** the JAR holds model files for blocks and items (4,195) but none for mobs. Mob geometry is built in the game's code (282 model classes), so the 53 models so far were written by hand.
+- **Now extracted at import time, like the textures:**
+  - A class-file reader and a small JVM bytecode interpreter (`packages/bridge/src/jvm/`) run the game's own `LayerDefinitions.createRoots` from the player's JAR.
+  - That produces all 361 model layers in about 1 s, written to `assets/models/entity_layers.json`. It isn't in the repository: no decompiling, no Java source, nothing published.
+  - Existing imports get the file added automatically from the same JAR.
+- **Accuracy:** the extracted geometry matches the hand-made models cube for cube (size and UV) for creeper, cow, pig, chicken, spider, zombie, iron golem, wolf, bat and blaze.
+  - The extracted data also includes parts I had skipped: the villager's hat and the turtle's egg belly.
+  - Built meshes are identical for creeper, zombie, iron golem, enderman, bat and horse. For cow, pig, chicken, spider and others the differences are texture-mirror flags on some legs, meaning the hand models had small mirror mistakes.
+- **In the game:** 76 more entity types now use the game's models. Checked live with locally placed entities:
+  - **Mobs:** ghast, warden, ender dragon, wither, sniffer, camel, ravager, panda, hoglin, zoglin, goat, strider, creaking, breeze, snow golem, copper golem, allay, bee, fox, rabbit, frog, parrot, armadillo, dolphin, guardian, elder guardian, phantom, vex, silverfish, endermite, tadpole, tropical fish, pufferfish, sulfur cube.
+  - **Other entities:** every boat and chest boat, every minecart, armor stand, trident, wind charge, shulker bullet, end crystal, evoker fangs, wither skull, llama spit.
+- **Textures:** chosen from the imported entity textures by the game's naming (`<type>/<type>`, boats `boat/<wood>`), with a short override list (ender dragon, frog, parrot, rabbit, vex, ravager, zoglin and a few more).
+- **Animation:** extracted models get the generic walk and head-look animation through their part names (`head`, `*_leg`, `*_wing`, `tail`).
+- **Not done:**
+  - the game's keyframe animations (warden, frog, camel, sniffer, armadillo, breeze, creaking and others are data-like and could be extracted the same way);
+  - procedural animations (ghast tentacles, dragon flight);
+  - baby models (`*_baby` layers exist);
+  - texture variants (rabbit colour, frog and parrot type);
+  - switching the 53 hand-made models to the extracted ones.
+- **Tests:**
+  - **Interpreter:** runs a hand-assembled class file (loops, locals, arithmetic, library stand-ins).
+  - **Layer conversion:** pivots, roles, scale, visible faces, registration and texture guessing.
+  - 298 tests in total.
+
 ## Pass 13: assets from the player's own JAR, ready to publish (2026-11-30)
 
 The rule against touching the official game JAR has changed: at the user's request, textures and data are now imported from each player's own Minecraft 26.3 client JAR instead of being kept in the project. That way the repository ships no Mojang files.

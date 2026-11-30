@@ -16,6 +16,8 @@ export interface LoadedPack {
   colormaps: { grass?: Uint8ClampedArray; foliage?: Uint8ClampedArray; dry?: Uint8ClampedArray };
   /** Animated block textures (vertical frame strips + .mcmeta): frames (16x16 RGBA, tinted like the still image) and timing. */
   animated: Map<string, TextureAnimation>;
+  /** Entity textures that exist (paths under textures/entity, without ".png"). */
+  entityTextures: Set<string>;
 }
 
 export interface TextureAnimation {
@@ -30,6 +32,8 @@ interface Manifest {
   description: string;
   block: string[];
   item: string[];
+  /** Entity texture paths under textures/entity, without ".png" (newer manifests only). */
+  entity?: string[];
 }
 
 /** Decodes a PNG to 16x16 RGBA (first frame of animated strips; nearest-neighbour scaling). */
@@ -145,5 +149,5 @@ export async function loadTexturePack(blockTextureNames: readonly string[]): Pro
     return g.getImageData(0, 0, 256, 256).data;
   };
   const [grass, foliage, dry] = await Promise.all([colormap("grass"), colormap("foliage"), colormap("dry_foliage")]);
-  return { name: manifest.name, description: manifest.description, blocks, items, animated, colormaps: { grass, foliage, dry } };
+  return { name: manifest.name, description: manifest.description, blocks, items, animated, colormaps: { grass, foliage, dry }, entityTextures: new Set(manifest.entity ?? []) };
 }
