@@ -1,6 +1,6 @@
 # WebMC: Minecraft Java Edition multiplayer in your browser
 
-**WebMC** (codename *WebCraft*) is an open-source **browser client for Minecraft: Java Edition 26.3** (protocol 777). You join real Java Edition multiplayer servers from Firefox or Chrome, with no Java client installed.
+**WebMC** (codename *WebCraft*) is a free, source-available **browser client for Minecraft: Java Edition 26.3** (protocol 777). You join real Java Edition multiplayer servers from Firefox or Chrome, with no Java client installed.
 
 It is written from scratch in TypeScript and renders with WebGL2. A tiny local bridge relays the game connection, because browsers cannot open raw TCP sockets.
 
@@ -160,7 +160,7 @@ npm run build       # production build of the client
 - **fixture:** checked against the local fixture server;
 - **live:** confirmed on a real server.
 
-Contributions are welcome. Please keep `npm test` and `npm run typecheck` passing.
+Contributions are welcome! Read [CONTRIBUTING.md](CONTRIBUTING.md) first: it explains how to help, and grants contributors permission to change the code for contributions to this repository.
 
 ## Reporting bugs
 
@@ -171,6 +171,12 @@ Open an issue with:
 - an F3 screenshot, for visual bugs.
 
 The bridge can record sessions (`"captureDir"`), which helps with protocol bugs. Captures contain player names, chat and server addresses, so share them privately, not in public issues.
+
+## License
+
+WebMC is **source-available** under the [PolyForm Strict License 1.0.0](LICENSE.md). You may download, run and play it for personal, non-commercial use.
+
+You may **not** publish modified versions, re-upload it, sell it, or reuse its code in other projects. The one exception: [CONTRIBUTING.md](CONTRIBUTING.md) lets you change the code to contribute to this repository. There is one WebMC, and improvements go here.
 
 ## Credits
 

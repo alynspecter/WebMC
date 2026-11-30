@@ -1,7 +1,8 @@
 {
   "name": "webcraft",
   "version": "0.1.0",
-  "description": "WebMC: play Minecraft Java Edition 26.3 multiplayer in the browser. Open-source TypeScript/WebGL2 client with a local WebSocket-to-TCP bridge.",
+  "description": "WebMC: play Minecraft Java Edition 26.3 multiplayer in the browser. Free, source-available TypeScript/WebGL2 client with a local WebSocket-to-TCP bridge.",
+  "license": "SEE LICENSE IN LICENSE.md",
   "keywords": [
     "minecraft",
     "minecraft-java",
