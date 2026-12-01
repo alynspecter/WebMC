@@ -1,5 +1,7 @@
 import { sectionVisibility } from "../render/occlusion";
 import { UNLOADED_BLOCK, type RenderTable } from "../blocks/registry";
+import { JavaRandom, blockOffset, blockSeed, weightedIndex } from "../blocks/blockRandom";
+import { applyUvTransform } from "../blocks/jarModels";
 
 /**
  * Section mesher. Input: an 18^3 padded copy of a 16^3 section (1-block border from neighbors).
@@ -88,8 +90,25 @@ const AXIS: ReadonlyArray<readonly [number, number, number]> = [
  * `light` (optional): padded 18^3 light, sky << 4 | block per cell. Without it everything is lit
  * as open sky.
  */
-export function meshSection(padded: Uint16Array, t: RenderTable, light?: Uint8Array, tints?: Uint32Array): SectionMesh {
+export function meshSection(padded: Uint16Array, t: RenderTable, light?: Uint8Array, tints?: Uint32Array, origin: readonly [number, number, number] = [0, 0, 0]): SectionMesh {
   if (padded.length !== PADDED_VOLUME) throw new Error("padded section must be 18^3");
+  const [ox, oy, oz] = origin;
+  const rand = new JavaRandom();
+  // Full-cube variant picked per cell (the game's weighted variants: rotated stone, sand, ...), cached.
+  const cellVariant = new Int32Array(4096).fill(-1);
+  const variantAt = (id: number, x: number, y: number, z: number): number => {
+    const start = t.varStart[id], end = t.varStart[id + 1];
+    if (end - start === 1) return start;
+    const ci = (y << 8) | (z << 4) | x;
+    let v = cellVariant[ci];
+    if (v < 0) {
+      let total = 0;
+      for (let i = start; i < end; i++) total += t.varWeight[i];
+      rand.setSeed(blockSeed(ox + x, oy + y - (t.seedBelow[id] ? 1 : 0), oz + z));
+      cellVariant[ci] = v = weightedIndex(t.varWeight, start, end, rand.nextInt(total));
+    }
+    return v;
+  };
   const opaqueBuf = new QuadBuffer();
   const transBuf = new QuadBuffer();
   // Translucent liquids go first in the section's translucent list: seen from above, water lies
@@ -141,7 +160,7 @@ export function meshSection(padded: Uint16Array, t: RenderTable, light?: Uint8Ar
           if (id === UNLOADED_BLOCK) continue;
           const shape = t.shape[id];
           if (shape !== SHAPE_CUBE) continue; // liquids are meshed per block below
-          if (t.partStart[id + 1] > t.partStart[id]) continue; // model cubes (rotated logs, ...) are drawn as quads below
+          if (t.slotStart[id + 1] > t.slotStart[id]) continue; // model cubes drawn as quads below
           if (t.layer[id] === LAYER_INVISIBLE) continue;
           const nx = c[0] + n[0] * sign;
           const ny = c[1] + n[1] * sign;
@@ -174,9 +193,15 @@ export function meshSection(padded: Uint16Array, t: RenderTable, light?: Uint8Ar
               blockKey |= Math.round((blk / n) * 4) << (k * 6);
             }
           }
-          const layer = t.faceTexture[id * 6 + dir];
+          let layer = t.faceTexture[id * 6 + dir];
+          let uvT = 0;
+          if (t.varStart[id + 1] > t.varStart[id]) {
+            const vi = variantAt(id, c[0], c[1], c[2]);
+            layer = t.varFace[vi * 6 + dir];
+            uvT = t.varUv[vi * 6 + dir];
+          }
           const translucent = t.layer[id] === LAYER_TRANSLUCENT ? 1 : 0;
-          mask[mi] = ((((layer * 2 + translucent) * 16 + lowered) * 256 + aoBits) + 1) | 0;
+          mask[mi] = (((((layer * 2 + translucent) * 8 + uvT) * 16 + lowered) * 256 + aoBits) + 1) | 0;
           maskMeta[mi] = layer;
           maskSky[mi] = skyKey;
           maskBlock[mi] = blockKey;
@@ -204,11 +229,12 @@ export function meshSection(padded: Uint16Array, t: RenderTable, light?: Uint8Ar
           const raw = key - 1;
           const aoBits = raw & 0xff;
           const lowered = (raw >> 8) & 15;
-          const translucent = (raw >> 12) & 1;
+          const uvT = (raw >> 12) & 7;
+          const translucent = (raw >> 15) & 1;
           const layer = maskMeta[j * 16 + i];
           const fb = translucent ? transBuf : opaqueBuf;
           fb.tint = kt;
-          emitFace(fb, dir, d, u, v, s, i, j, w, h, aoBits, lowered, layer, ks, kb);
+          emitFace(fb, dir, d, u, v, s, i, j, w, h, aoBits, lowered, layer, ks, kb, uvT);
           for (let hh = 0; hh < h; hh++) for (let ww = 0; ww < w; ww++) mask[(j + hh) * 16 + i + ww] = 0;
           i += w;
         }
@@ -233,12 +259,34 @@ export function meshSection(padded: Uint16Array, t: RenderTable, light?: Uint8Ar
           emitLiquid(lb, padded, t, id, x, y, z, isOpaque, ownLight(x, y, z));
           continue;
         }
-        if (t.partStart[id + 1] > t.partStart[id]) {
+        if (t.slotStart[id + 1] > t.slotStart[id]) {
           const buf = t.layer[id] === LAYER_TRANSLUCENT ? transBuf : opaqueBuf;
-          for (let p = t.partStart[id]; p < t.partStart[id + 1]; p++)
-          for (let k = t.partQuad[p], end = k + t.partLen[p]; k < end; k++) {
-            buf.tint = tintWord(t.quadMeta[k * 4 + 3], x, z);
-            emitModelQuad(buf, padded, t, k, x, y, z, isOpaque, ownLight(x, y, z));
+          // The game's random render offset (flowers, grass, bamboo, ...) in 1/16 units.
+          let dx = 0, dy = 0, dz = 0;
+          if (t.offType[id]) {
+            const o = blockOffset(t.offType[id], t.offH[id], t.offV[id], ox + x, oz + z);
+            dx = o[0] * UNITS;
+            dy = o[1] * UNITS;
+            dz = o[2] * UNITS;
+          }
+          let seeded = false;
+          for (let sl = t.slotStart[id]; sl < t.slotStart[id + 1]; sl++) {
+            let opt = t.slotOpt[sl];
+            const optEnd = t.slotOpt[sl + 1];
+            if (t.slotWeighted[sl] && optEnd - opt > 0) {
+              // One random per block, seeded like the game, drawn in selector order.
+              if (!seeded) {
+                rand.setSeed(blockSeed(ox + x, oy + y - (t.seedBelow[id] ? 1 : 0), oz + z));
+                seeded = true;
+              }
+              let total = 0;
+              for (let i = opt; i < optEnd; i++) total += t.optWeight[i];
+              opt = weightedIndex(t.optWeight, opt, optEnd, rand.nextInt(total));
+            }
+            for (let k = t.optQuad[opt], end = k + t.optLen[opt]; k < end; k++) {
+              buf.tint = tintWord(t.quadMeta[k * 4 + 3], x, z);
+              emitModelQuad(buf, padded, t, k, x, y, z, isOpaque, ownLight(x, y, z), dx, dy, dz);
+            }
           }
           continue;
         }
@@ -299,6 +347,8 @@ function emitFace(
   /** Corner light (4 x 6 bits, quarter levels), same corner order as the AO bits. */
   skyKey = 0xf3cf3c,
   blockKey = 0,
+  /** Texture transform (applyUvTransform code) for game-model cube faces. */
+  uvT = 0,
 ): void {
   const positive = (dir & 1) === 1;
   let plane = (s + (positive ? 1 : 0)) * UNITS;
@@ -331,9 +381,17 @@ function emitFace(
   // Pick the triangulation diagonal that keeps AO gradients symmetric.
   if (ao[order[0]] + ao[order[2]] < ao[order[1]] + ao[order[3]]) order = [order[1], order[2], order[3], order[0]];
   const o = buf.reserve();
+  // Size of the face's texture rectangle (for transforms within it).
+  let tw = 0, th = 0;
+  if (uvT) for (const p of pos) {
+    const [a, b] = texCoord(dir, p, minX, maxX, maxY, minZ, maxZ);
+    tw = Math.max(tw, a);
+    th = Math.max(th, b);
+  }
   for (let k = 0; k < 4; k++) {
     const p = pos[order[k]];
-    const [tu, tv] = texCoord(dir, p, minX, maxX, maxY, minZ, maxZ);
+    let [tu, tv] = texCoord(dir, p, minX, maxX, maxY, minZ, maxZ);
+    if (uvT) [tu, tv] = applyUvTransform(uvT, tu, tv, tw, th);
     const c = order[k];
     buf.vertex(o + k * WORDS_PER_VERTEX, p[0], p[1], p[2], dir, tu, tv, ao[c], layer, packLight((skyKey >> (c * 6)) & 63, (blockKey >> (c * 6)) & 63));
   }
@@ -492,7 +550,7 @@ function emitLiquid(buf: QuadBuffer, padded: Uint16Array, t: RenderTable, id: nu
 }
 
 /** One baked model quad (positions 1/16 block, UVs in pixels); culled on its block face by an opaque neighbour. */
-function emitModelQuad(buf: QuadBuffer, padded: Uint16Array, t: RenderTable, k: number, x: number, y: number, z: number, isOpaque: (id: number) => boolean, light: number): void {
+function emitModelQuad(buf: QuadBuffer, padded: Uint16Array, t: RenderTable, k: number, x: number, y: number, z: number, isOpaque: (id: number) => boolean, light: number, dx = 0, dy = 0, dz = 0): void {
   const cull = t.quadMeta[k * 4 + 2];
   if (cull >= 0) {
     const d = cull >> 1, s = cull & 1 ? 1 : -1;
@@ -505,7 +563,7 @@ function emitModelQuad(buf: QuadBuffer, padded: Uint16Array, t: RenderTable, k: 
   const q = k * 20;
   const o = buf.reserve();
   for (let i = 0; i < 4; i++) {
-    buf.vertex(o + i * WORDS_PER_VERTEX, x * UNITS + t.quadData[q + i * 3], y * UNITS + t.quadData[q + i * 3 + 1], z * UNITS + t.quadData[q + i * 3 + 2], normal, t.quadData[q + 12 + i * 2], t.quadData[q + 13 + i * 2], 3, layer, light);
+    buf.vertex(o + i * WORDS_PER_VERTEX, x * UNITS + t.quadData[q + i * 3] + dx, y * UNITS + t.quadData[q + i * 3 + 1] + dy, z * UNITS + t.quadData[q + i * 3 + 2] + dz, normal, t.quadData[q + 12 + i * 2], t.quadData[q + 13 + i * 2], 3, layer, light);
   }
 }
 

@@ -1,4 +1,4 @@
-import { SECTION_COUNT, chunkCoord, columnKey, sectionKey, sectionsAffectedByBlock } from "../core/coords";
+import { MIN_Y, SECTION_COUNT, chunkCoord, columnKey, sectionKey, sectionsAffectedByBlock } from "../core/coords";
 import type { ChunkStore, BlockChange } from "../world/chunkStore";
 import type { ChunkColumn } from "../world/column";
 import type { SectionMesh } from "../mesh/mesher";
@@ -8,7 +8,7 @@ import { VIS_ALL, VIS_NONE } from "./occlusion";
 
 /** Turns a padded section into a mesh (normally a worker pool; synchronous in tests). */
 export interface MeshRunner {
-  mesh(padded: Uint16Array, priority: number, light?: Uint8Array, tints?: Uint32Array): Promise<SectionMesh>;
+  mesh(padded: Uint16Array, priority: number, light?: Uint8Array, tints?: Uint32Array, origin?: [number, number, number]): Promise<SectionMesh>;
 }
 
 /** Receives finished meshes (the WorldRenderer in the app; a recorder in tests). */
@@ -174,7 +174,7 @@ export class MeshManager {
       this.inFlight.add(k);
       const t0 = performance.now();
       this.runner
-        .mesh(padded, p.priority, light, tints)
+        .mesh(padded, p.priority, light, tints, [p.cx * 16, MIN_Y + p.sy * 16, p.cz * 16])
         .then((mesh) => {
           this.lastMeshMs = performance.now() - t0;
           this.jobsDone++;

@@ -50,7 +50,13 @@ The JAR path comes from, in order:
 - each model's parent chain is followed, merging texture variables (including 26.x `{ sprite }` objects) and taking the nearest elements;
 - `bakeModel` produces quads with element rotation (axis or x/y/z form), face UV and rotation, named cullfaces turned with the model, tintindex flags and shade-direction overrides.
 
-Unrotated full cubes with default UVs keep the merged-face path with the model's textures; everything else is drawn from quads, for any shape. The render table stores each distinct model piece once (multipart blocks share pieces): about 86k quads, 6.9 MB.
+Full cubes keep the merged-face path, including rotated ones (logs, furnaces) and weighted random variants (stone, dirt, sand, netherrack and others). Each variant's faces are stored as a texture plus one of 8 rotate/mirror transforms. Everything else is drawn from quads, for any shape.
+
+**Per-position randomness**, matching 26.3's code (`engine/src/blocks/blockRandom.ts`, checked locally against the game's classes run in the interpreter):
+- The seed is `Mth.getSeed(x, y, z)`; double plants, doors and beds use the lower half.
+- A Java 48-bit LCG picks each weighted model list with `nextInt(totalWeight)`, in selector order.
+- Random offsets (39 blocks: flowers, grass, bamboo, dripstone and others) are XZ, or XYZ for grass, fern, dry grass and small dripleaf. They use `Mth.getSeed(x, 0, z)`. The block list and maximum offsets are read from the JAR's `Blocks` and block classes at import.
+- The mesh worker receives each section's world origin for this. The render table stores each distinct model piece once (multipart blocks share pieces): about 86k quads, 6.9 MB.
 
 Collision, outline, solidity and render layer still come from the classification in `serverBlocks.ts`, so physics doesn't depend on the import. Blocks the game draws in code (chests, beds, signs, banners, shulker boxes, skulls; their JSON has no elements), plus the grass block and redstone wire, keep the hand-written shapes. So does every block when no assets are imported.
 

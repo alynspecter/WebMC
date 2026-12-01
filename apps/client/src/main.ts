@@ -268,8 +268,8 @@ class Game {
     this.hud = new Hud(a.icons);
     a.renderer.clear();
     const runner = {
-      mesh: (padded: Uint16Array, priority: number, light?: Uint8Array, tints?: Uint32Array) =>
-        a.pool.run<SectionMesh>({ type: "mesh", padded, light, tints }, [padded.buffer, ...(light ? [light.buffer] : []), ...(tints ? [tints.buffer] : [])], priority),
+      mesh: (padded: Uint16Array, priority: number, light?: Uint8Array, tints?: Uint32Array, origin?: [number, number, number]) =>
+        a.pool.run<SectionMesh>({ type: "mesh", padded, light, tints, origin }, [padded.buffer, ...(light ? [light.buffer] : []), ...(tints ? [tints.buffer] : [])], priority),
     };
     this.meshes = new MeshManager(this.store, runner, a.renderer, a.registry.buildRenderTable(() => 0).opaque);
     this.meshes.onError = (e) => this.hud.log(`Mesh error: ${e.message}`);

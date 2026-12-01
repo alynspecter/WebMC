@@ -63,8 +63,24 @@ export interface BlockProperties {
   modelRot?: { x?: number; y?: number };
   /** Already-baked quads (the game's block models); drawn for any shape except liquids. */
   quads?: BakedQuad[];
-  /** The same quads as shared pieces (multipart blocks), so the render table stores each piece once. */
-  quadParts?: ReadonlyArray<readonly BakedQuad[]>;
+  /** Model selectors (game models): each slot draws one of its weighted options, picked per position. */
+  quadSlots?: ReadonlyArray<QuadSlot>;
+  /** Full cubes from game models: weighted variants, each face a texture and a UV transform (applyUvTransform). */
+  cubeVariants?: ReadonlyArray<CubeVariant>;
+  /** Random render offset: [type 1 XZ / 2 XYZ, max horizontal, max vertical] (blocks). */
+  offset?: readonly [number, number, number];
+  /** Seed from the block below (upper half of double plants and doors), like the game. */
+  seedBelow?: boolean;
+}
+
+export interface QuadSlot {
+  weighted: boolean;
+  options: ReadonlyArray<{ weight: number; quads: readonly BakedQuad[] }>;
+}
+export interface CubeVariant {
+  weight: number;
+  /** west, east, down, up, north, south. */
+  faces: ReadonlyArray<{ tex: string; uv: number }>;
 }
 
 export interface BlockDef {
@@ -92,8 +108,11 @@ export interface BlockDef {
   readonly faceTextures: readonly string[];
   /** Baked model quads (empty when the block draws its boxes). */
   readonly quads: readonly BakedQuad[];
-  /** `quads` as shared pieces (one piece for single models). */
-  readonly quadParts: ReadonlyArray<readonly BakedQuad[]>;
+  /** Selectors with weighted options; one unweighted slot per piece for hand models. */
+  readonly quadSlots: ReadonlyArray<QuadSlot>;
+  readonly cubeVariants: ReadonlyArray<CubeVariant>;
+  readonly offset: readonly [number, number, number] | null;
+  readonly seedBelow: boolean;
 }
 
 export const SHAPE_CODE: Record<BlockShape, number> = { none: 0, cube: 1, cross: 2, liquid: 3, box: 4 };
@@ -115,12 +134,27 @@ export interface RenderTable {
   /** Per box: texture shift (3 signed values, 1/16 units) and 1 = rotate the top/bottom texture 90°. */
   boxShift: Int8Array;
   /**
-   * Model quads of state i: pieces partStart[i] .. partStart[i+1]; piece p is quads
-   * [partQuad[p] .. partQuad[p] + partLen[p]). Each distinct piece is stored once.
+   * Model quads of state i: slots slotStart[i] .. slotStart[i+1]; slot s has options
+   * slotOpt[s] .. slotOpt[s+1] (weighted when slotWeighted[s]); option o is quads
+   * [optQuad[o] .. optQuad[o] + optLen[o]) with weight optWeight[o]. Each distinct piece is stored once.
    */
-  partStart: Uint32Array;
-  partQuad: Uint32Array;
-  partLen: Uint16Array;
+  slotStart: Uint32Array;
+  slotOpt: Uint32Array;
+  slotWeighted: Uint8Array;
+  optQuad: Uint32Array;
+  optLen: Uint16Array;
+  optWeight: Uint16Array;
+  /** Full-cube variants of state i: varStart[i] .. varStart[i+1]; per variant 6 texture layers and UV transforms. */
+  varStart: Uint32Array;
+  varWeight: Uint16Array;
+  varFace: Uint16Array;
+  varUv: Uint8Array;
+  /** Random render offset per state (0 none, 1 XZ, 2 XYZ) and its maxima in blocks. */
+  offType: Uint8Array;
+  offH: Float32Array;
+  offV: Float32Array;
+  /** 1 = seed from the block below (upper halves). */
+  seedBelow: Uint8Array;
   /** Per quad: 4 x (x, y, z) in 1/16 block, then 4 x (u, v) in pixels (20 floats). */
   quadData: Float32Array;
   /** Per quad: texture layer, shading normal code, cull direction (-1 none), tint kind. */
@@ -195,9 +229,12 @@ export class BlockRegistry {
       collision: p.collision ?? (solid ? (shape === "box" && boxes.length ? boxes : [FULL_BOX]) : []),
       faceTextures,
       quads: p.quads ?? (p.elements ? bakeModel(p.elements, p.modelRot) : []),
-      quadParts: [],
+      quadSlots: [],
+      cubeVariants: p.cubeVariants ?? [],
+      offset: p.offset ?? null,
+      seedBelow: p.seedBelow ?? false,
     };
-    (def as { quadParts: ReadonlyArray<readonly BakedQuad[]> }).quadParts = p.quadParts ?? (def.quads.length ? [def.quads] : []);
+    (def as { quadSlots: ReadonlyArray<QuadSlot> }).quadSlots = p.quadSlots ?? (def.quads.length ? [{ weighted: false, options: [{ weight: 1, quads: def.quads }] }] : []);
     this.defs.push(def);
     this.names.set(def.name, def);
     if (!this.byBlock.has(base)) this.byBlock.set(base, def);
@@ -243,6 +280,8 @@ export class BlockRegistry {
     for (const d of this.defs) {
       for (const t of d.faceTextures) if (t) set.add(t);
       for (const q of d.quads) set.add(q.tex);
+      for (const sl of d.quadSlots) for (const o of sl.options) for (const q of o.quads) set.add(q.tex);
+      for (const v of d.cubeVariants) for (const f of v.faces) set.add(f.tex);
     }
     return [...set];
   }
@@ -252,15 +291,19 @@ export class BlockRegistry {
     // Many states share one baked quad list (every rotation-free stair, fence or wall state with
     // the same model): store each distinct list once.
     const pieceIndex = new Map<readonly BakedQuad[], number>();
-    let uniqueQuads = 0, pieceRefs = 0;
-    for (const d of this.defs)
-      for (const piece of d.quadParts) {
-        pieceRefs++;
-        if (piece.length && !pieceIndex.has(piece)) {
-          pieceIndex.set(piece, pieceIndex.size);
-          uniqueQuads += piece.length;
+    let uniqueQuads = 0, optRefs = 0, slotCount = 0, variants = 0;
+    for (const d of this.defs) {
+      slotCount += d.quadSlots.length;
+      variants += d.cubeVariants.length;
+      for (const sl of d.quadSlots)
+        for (const o of sl.options) {
+          optRefs++;
+          if (o.quads.length && !pieceIndex.has(o.quads)) {
+            pieceIndex.set(o.quads, pieceIndex.size);
+            uniqueQuads += o.quads.length;
+          }
         }
-      }
+    }
     const pieceStart = new Uint32Array(pieceIndex.size);
     const pieceWritten = new Uint8Array(pieceIndex.size);
     const table: RenderTable = {
@@ -273,9 +316,20 @@ export class BlockRegistry {
       boxes: new Uint8Array(this.defs.reduce((a, d) => a + d.boxes.length, 0) * 6),
       boxShift: new Int8Array(this.defs.reduce((a, d) => a + d.boxes.length, 0) * 4),
       liquidDrop: new Uint8Array(n),
-      partStart: new Uint32Array(n + 1),
-      partQuad: new Uint32Array(pieceRefs),
-      partLen: new Uint16Array(pieceRefs),
+      slotStart: new Uint32Array(n + 1),
+      slotOpt: new Uint32Array(slotCount + 1),
+      slotWeighted: new Uint8Array(slotCount),
+      optQuad: new Uint32Array(optRefs),
+      optLen: new Uint16Array(optRefs),
+      optWeight: new Uint16Array(optRefs),
+      varStart: new Uint32Array(n + 1),
+      varWeight: new Uint16Array(variants),
+      varFace: new Uint16Array(variants * 6),
+      varUv: new Uint8Array(variants * 6),
+      offType: new Uint8Array(n),
+      offH: new Float32Array(n),
+      offV: new Float32Array(n),
+      seedBelow: new Uint8Array(n),
       quadData: new Float32Array(uniqueQuads * 20),
       quadMeta: new Int16Array(uniqueQuads * 4),
       faceTint: new Uint8Array(n * 6),
@@ -284,7 +338,7 @@ export class BlockRegistry {
     };
     let at = 0;
     let qa = 0;
-    let pa = 0;
+    let sa = 0, oa = 0, va = 0;
     for (const d of this.defs) {
       table.shape[d.id] = SHAPE_CODE[d.shape];
       table.layer[d.id] = LAYER_CODE[d.layer];
@@ -300,28 +354,48 @@ export class BlockRegistry {
         table.liquidDrop[d.id] = Math.max(1, Math.round(16 - (16 * amount) / 9));
       }
       if (d.shape !== "liquid" && (d.properties?.waterlogged === "true" || /^(seagrass|tall_seagrass|kelp|kelp_plant)$/.test(d.block))) table.water[d.id] = 1;
-      table.partStart[d.id] = pa;
-      for (const piece of d.quadParts) {
-        if (!piece.length) continue;
-        const pi = pieceIndex.get(piece)!;
-        if (!pieceWritten[pi]) {
-          pieceWritten[pi] = 1;
-          pieceStart[pi] = qa;
-          for (const q of piece) {
-        table.quadData.set(q.pos, qa * 20);
-        table.quadData.set(q.uv, qa * 20 + 12);
-        table.quadMeta[qa * 4] = textureLayer(q.tex);
-        table.quadMeta[qa * 4 + 1] = q.normal;
-        table.quadMeta[qa * 4 + 2] = q.cull;
-        // Game models tint only faces with a tintindex; hand models tint by texture name.
-        table.quadMeta[qa * 4 + 3] = q.tint === false ? 0 : tintKindOf(q.tex);
-        qa++;
+      table.slotStart[d.id] = sa;
+      for (const sl of d.quadSlots) {
+        table.slotOpt[sa] = oa;
+        table.slotWeighted[sa] = sl.weighted ? 1 : 0;
+        for (const o of sl.options) {
+          const pi = pieceIndex.get(o.quads);
+          if (pi !== undefined && !pieceWritten[pi]) {
+            pieceWritten[pi] = 1;
+            pieceStart[pi] = qa;
+            for (const q of o.quads) {
+              table.quadData.set(q.pos, qa * 20);
+              table.quadData.set(q.uv, qa * 20 + 12);
+              table.quadMeta[qa * 4] = textureLayer(q.tex);
+              table.quadMeta[qa * 4 + 1] = q.normal;
+              table.quadMeta[qa * 4 + 2] = q.cull;
+              // Game models tint only faces with a tintindex; hand models tint by texture name.
+              table.quadMeta[qa * 4 + 3] = q.tint === false ? 0 : tintKindOf(q.tex);
+              qa++;
+            }
           }
+          table.optQuad[oa] = pi !== undefined ? pieceStart[pi] : 0;
+          table.optLen[oa] = o.quads.length;
+          table.optWeight[oa] = Math.max(1, Math.min(65535, o.weight));
+          oa++;
         }
-        table.partQuad[pa] = pieceStart[pi];
-        table.partLen[pa] = piece.length;
-        pa++;
+        sa++;
       }
+      table.varStart[d.id] = va;
+      for (const v of d.cubeVariants) {
+        table.varWeight[va] = Math.max(1, Math.min(65535, v.weight));
+        for (let f = 0; f < 6; f++) {
+          table.varFace[va * 6 + f] = textureLayer(v.faces[f].tex);
+          table.varUv[va * 6 + f] = v.faces[f].uv;
+        }
+        va++;
+      }
+      if (d.offset) {
+        table.offType[d.id] = d.offset[0];
+        table.offH[d.id] = d.offset[1];
+        table.offV[d.id] = d.offset[2];
+      }
+      table.seedBelow[d.id] = d.seedBelow ? 1 : 0;
       table.boxStart[d.id] = at;
       d.boxes.forEach((b, bi) => {
         for (let k = 0; k < 6; k++) table.boxes[at * 6 + k] = Math.max(0, Math.min(16, Math.round(b[k])));
@@ -331,7 +405,9 @@ export class BlockRegistry {
       });
     }
     table.boxStart[n] = at;
-    table.partStart[n] = pa;
+    table.slotStart[n] = sa;
+    table.slotOpt[sa] = oa;
+    table.varStart[n] = va;
     return table;
   }
 

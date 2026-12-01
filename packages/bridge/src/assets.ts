@@ -23,6 +23,7 @@ import { homedir, platform } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { inflateRawSync } from "node:zlib";
 import { extractEntityLayers } from "./entityModels";
+import { extractBlockOffsets } from "./blockOffsets";
 
 export const GAME_VERSION = "26.3";
 
@@ -144,11 +145,22 @@ function writeBlockModels(zip: Buffer, entries: ReturnType<typeof zipEntries>, d
     if (e.name.startsWith("assets/minecraft/blockstates/")) blockstates[e.name.slice(29, -5)] = parse(e);
     else if (e.name.startsWith("assets/minecraft/models/block/")) models[`block/${e.name.slice(30, -5)}`] = parse(e);
   }
+  // Random render offsets (flowers, grass, ...) come from the game's block definitions.
+  const classes = new Map(entries.filter((e) => e.name.endsWith(".class")).map((e) => [e.name.slice(0, -6), e]));
+  let offsets: Record<string, [number, number, number]> = {};
+  try {
+    offsets = extractBlockOffsets((name) => {
+      const e = classes.get(name);
+      return e ? zipRead(zip, e) : null;
+    });
+  } catch (e) {
+    log(`Warning: block offsets could not be read (${(e as Error).message})`);
+  }
   const out = join(dir, BLOCKS_FILE);
   mkdirSync(dirname(out), { recursive: true });
-  writeFileSync(out, JSON.stringify({ blockstates, models }));
+  writeFileSync(out, JSON.stringify({ blockstates, models, offsets }));
   const n = Object.keys(blockstates).length;
-  log(`Bundled ${n} blockstates and ${Object.keys(models).length} block models`);
+  log(`Bundled ${n} blockstates, ${Object.keys(models).length} block models and ${Object.keys(offsets).length} block offsets`);
   return n;
 }
 
@@ -167,9 +179,17 @@ function writeEntityLayers(zip: Buffer, entries: ReturnType<typeof zipEntries>, 
   return n;
 }
 
-/** True if the model files (entity layers and block models) have been imported. */
+/** blocks.json exists and has the current fields (offsets were added after the first version). */
+function blockModelsCurrent(root: string): boolean {
+  const f = join(root, ASSETS_DIR, BLOCKS_FILE);
+  if (!existsSync(f)) return false;
+  const head = readFileSync(f, "utf8");
+  return head.includes('"offsets":');
+}
+
+/** True if the model files (entity layers and block models) have been imported and are current. */
 export function entityLayersPresent(root: string): boolean {
-  return existsSync(join(root, ASSETS_DIR, LAYERS_FILE)) && existsSync(join(root, ASSETS_DIR, BLOCKS_FILE));
+  return existsSync(join(root, ASSETS_DIR, LAYERS_FILE)) && blockModelsCurrent(root);
 }
 
 /** Imports only the model files (assets imported before these existed). */
@@ -177,7 +197,7 @@ export function importEntityLayers(jarPath: string, root: string, log: (s: strin
   const zip = readFileSync(jarPath);
   const entries = zipEntries(zip);
   const dir = join(root, ASSETS_DIR);
-  if (!existsSync(join(dir, BLOCKS_FILE))) writeBlockModels(zip, entries, dir, log);
+  if (!blockModelsCurrent(root)) writeBlockModels(zip, entries, dir, log);
   return existsSync(join(dir, LAYERS_FILE)) ? 0 : writeEntityLayers(zip, entries, dir, log);
 }
 

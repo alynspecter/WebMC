@@ -16,7 +16,7 @@ ctx.onmessage = (ev: MessageEvent) => {
     }
     if (msg.type === "mesh") {
       if (!table) throw new Error("mesh worker not initialized");
-      const m = meshSection(msg.padded as Uint16Array, table, msg.light as Uint8Array | undefined, msg.tints as Uint32Array | undefined);
+      const m = meshSection(msg.padded as Uint16Array, table, msg.light as Uint8Array | undefined, msg.tints as Uint32Array | undefined, msg.origin as [number, number, number] | undefined);
       ctx.postMessage({ id: msg.id, ok: true, result: m }, [m.opaque.buffer, m.translucent.buffer]);
       return;
     }

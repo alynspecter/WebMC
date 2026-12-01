@@ -17,6 +17,17 @@ Evidence levels:
 - **fixture**: works against `tools/fixture-server.ts`. This fixture uses our own encoders, so it only proves the client agrees with itself.
 - **live**: confirmed against a real server.
 
+## Pass 16: random block variants and offsets (2026-11-30)
+
+- **Random variants:** blocks with weighted variants now pick per position, like the game. That's stone, deepslate, dirt, sand, red sand, netherrack (16 variants), bedrock, podzol, mycelium, concrete powder, lily pads, sea pickles, fire, bamboo, chorus and turtle eggs.
+  - The seed formula, the random generator and the pick were read from 26.3's code.
+  - The TypeScript port matches the game's own `Mth.getSeed` and `SingleThreadedRandomSource`, run in the interpreter: 400 positions, 1,600 draws, 0 mismatches (local check). Unit tests include `java.util.Random` reference values.
+- **Full cubes keep merged faces and smooth lighting:** each variant's faces are stored as texture plus rotate/mirror transform, and the merge key includes the transform. Rotated logs and furnaces also moved back from the quad path to merged faces. Bottom faces now match the game's orientation; they used to be mirrored.
+- **Offsets:** flowers, grass, ferns, tall plants, bamboo, roots, dripstone, eyeblossoms, dry grass and small dripleaf are shifted by the game's position-based offset. 39 blocks are listed by the importer from the JAR's `Blocks` class, with maximum offsets from the block classes (dripstone 0.125, small dripleaf vertical 0.1).
+- **Cost:** meshing 931 real sections took 1.71 ms each, against 2.26 ms on the old hand path, with 10% more opaque quads because random rotations break up some merges.
+- **Checked live:** grass tufts are irregularly placed and sunk. Stone variation couldn't be judged in the dark cave tested.
+- **Not done:** outlines and hitboxes of offset plants aren't shifted with them (the game shifts the outline too).
+
 ## Pass 15: block models from the player's JAR (2026-11-30)
 
 - **Before:** every non-cube block shape was rebuilt by hand in `geometry.ts` (end portal frame, torches, anvils and so on), and odd blocks had to be found and fixed one by one.

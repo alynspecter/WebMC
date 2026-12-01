@@ -178,12 +178,17 @@ export function buildServerRegistry(states: BlockStateTable, jar?: JarBlockData 
     let c = classify(block, p);
     if (resolver && c.shape !== "none" && c.shape !== "liquid" && !KEEP_HAND.test(block)) {
       const m = resolver.blockState(block, p);
-      if (m && m.cubeFaces && c.shape === "cube") {
-        const [west, east, bottom, top, north, south] = m.cubeFaces;
-        c = { ...c, textures: { west, east, bottom, top, north, south } };
+      if (m && m.cubeVariants && c.shape === "cube") {
+        // Full cubes stay on the merged-face path; variants (random rotations, mirrored stone, ...) and
+        // per-face texture transforms are picked per cell there.
+        const f = m.cubeVariants[0].faces;
+        c = { ...c, textures: { west: f[0].tex, east: f[1].tex, bottom: f[2].tex, top: f[3].tex, north: f[4].tex, south: f[5].tex }, cubeVariants: m.cubeVariants };
       } else if (m) {
-        c = { ...c, quads: m.quads, quadParts: m.parts, elements: undefined, textures: quadFaceTextures(m.quads) };
+        c = { ...c, quads: m.quads, quadSlots: m.slots, elements: undefined, textures: quadFaceTextures(m.quads) };
       }
+      const off = jar?.offsets?.[block];
+      if (m && off) c = { ...c, offset: off };
+      if (m && p?.half === "upper") c = { ...c, seedBelow: true };
     }
     const def = reg.register({ ...c, name: stateName(block, p), textures: c.shape === "none" ? undefined : (c.textures ?? stateTextures(block, p) ?? texturesFor(c.block ?? block, p)) });
     if (def.id !== i) throw new Error(`Registry id ${def.id} does not match state id ${i}`);

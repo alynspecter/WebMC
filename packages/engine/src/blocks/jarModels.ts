@@ -50,6 +50,84 @@ interface JsonBlockstate {
 export interface JarBlockData {
   blockstates: Record<string, JsonBlockstate>;
   models: Record<string, JsonModel>;
+  /** Random render offsets: block -> [type (1 XZ, 2 XYZ), max horizontal, max vertical] (from the game's code). */
+  offsets?: Record<string, [number, number, number]>;
+}
+
+/** One weighted choice of model per selector, as the game's WeightedVariants (arrays in the JSON). */
+export interface ModelSlot {
+  weighted: boolean;
+  refs: ModelRef[];
+}
+
+/**
+ * The texture transform of a full cube face relative to the merged-face path's default UVs:
+ * bit 2 = mirror u, bits 0-1 = quarter turns. Applied inside a W x H rectangle (all values >= 0).
+ */
+export function applyUvTransform(code: number, u: number, v: number, w: number, h: number): [number, number] {
+  if (code & 4) u = w - u;
+  switch (code & 3) {
+    case 1: return [v, w - u];
+    case 2: return [w - u, h - v];
+    case 3: return [h - v, u];
+    default: return [u, v];
+  }
+}
+
+/** Default UV of a point on a full cube face, as the merged-face path lays textures out. */
+function canonicalUv(dir: number, p: ArrayLike<number>, at: number): [number, number] {
+  const x = p[at], y = p[at + 1], z = p[at + 2];
+  switch (dir) {
+    case 0: return [z, 16 - y];
+    case 1: return [16 - z, 16 - y];
+    case 4: return [16 - x, 16 - y];
+    case 5: return [x, 16 - y];
+    default: return [x, z];
+  }
+}
+
+/**
+ * Six (texture, transform) pairs (west, east, down, up, north, south) if the quads form one full
+ * opaque cube whose faces are culled on their own side and use whole textures; else null.
+ */
+export function cubeFacesFromQuads(quads: readonly BakedQuad[]): Array<{ tex: string; uv: number }> | null {
+  if (quads.length !== 6) return null;
+  const out: Array<{ tex: string; uv: number } | undefined> = [];
+  for (const q of quads) {
+    const dir = q.normal;
+    if (dir > 5 || q.cull !== dir || out[dir]) return null;
+    const axis = dir >> 1, edge = dir & 1 ? 16 : 0;
+    for (let i = 0; i < 4; i++) {
+      if (q.pos[i * 3 + axis] !== edge) return null;
+      for (let a = 0; a < 3; a++) if (a !== axis && q.pos[i * 3 + a] !== 0 && q.pos[i * 3 + a] !== 16) return null;
+    }
+    let found = -1;
+    for (let code = 0; code < 8 && found < 0; code++) {
+      let ok = true;
+      for (let i = 0; i < 4 && ok; i++) {
+        const [cu, cv] = canonicalUv(dir, q.pos, i * 3);
+        const [tu, tv] = applyUvTransform(code, cu, cv, 16, 16);
+        ok = tu === q.uv[i * 2] && tv === q.uv[i * 2 + 1];
+      }
+      if (ok) found = code;
+    }
+    if (found < 0) return null;
+    out[dir] = { tex: q.tex, uv: found };
+  }
+  return out.length === 6 && out.every(Boolean) ? (out as Array<{ tex: string; uv: number }>) : null;
+}
+
+/** Model selectors for a block state: one slot per matching variant / multipart part, in order. */
+export function modelSlots(data: JarBlockData, block: string, props: Readonly<Record<string, string>> | null): ModelSlot[] {
+  const bs = data.blockstates[block];
+  if (!bs) return [];
+  const p = props ?? {};
+  const slot = (r: ModelRef | ModelRef[]): ModelSlot => ({ weighted: Array.isArray(r), refs: Array.isArray(r) ? r : [r] });
+  if (bs.variants) {
+    for (const [key, ref] of Object.entries(bs.variants)) if (propsMatch(key, p)) return [slot(ref)];
+    return [];
+  }
+  return (bs.multipart ?? []).filter((part) => condMatches(part.when, p)).map((part) => slot(part.apply));
 }
 
 /** "minecraft:block/stone" / "block/stone" -> "block/stone". */
@@ -78,16 +156,9 @@ function condMatches(c: Condition | undefined, props: Readonly<Record<string, st
 
 const pick = (r: ModelRef | ModelRef[]): ModelRef => (Array.isArray(r) ? r[0] : r);
 
-/** Model references for a block state (empty if the block has no blockstate file). */
+/** Model references for a block state, first choice of each weighted list (empty if no blockstate file). */
 export function modelRefs(data: JarBlockData, block: string, props: Readonly<Record<string, string>> | null): ModelRef[] {
-  const bs = data.blockstates[block];
-  if (!bs) return [];
-  const p = props ?? {};
-  if (bs.variants) {
-    for (const [key, ref] of Object.entries(bs.variants)) if (propsMatch(key, p)) return [pick(ref)];
-    return [];
-  }
-  return (bs.multipart ?? []).filter((part) => condMatches(part.when, p)).map((part) => pick(part.apply));
+  return modelSlots(data, block, props).map((s) => pick(s.refs));
 }
 
 const FACES: readonly FaceName[] = ["down", "up", "north", "south", "west", "east"];
@@ -167,41 +238,34 @@ export class JarModelResolver {
   }
 
   /**
-   * Appearance of a block state: its quads, and when it is a plain unrotated full cube with one
-   * texture per face, those six textures (west, east, down, up, north, south) so it can keep the
-   * merged-face path. null when the game draws the block in code (no model geometry).
+   * Appearance of a block state: the quads of the first choice of each selector (icons, texture
+   * names), every selector as weighted options (picked per position when drawn), and when every
+   * choice is a full cube, its faces as (texture, transform) per variant for the merged-face path.
+   * null when the game draws the block in code (no model geometry).
    */
-  blockState(block: string, props: Readonly<Record<string, string>> | null): { quads: BakedQuad[]; parts: BakedQuad[][]; cubeFaces: string[] | null } | null {
-    const refs = modelRefs(this.data, block, props);
-    if (!refs.length) return null;
-    // The same array for the same model combination, so states can share it (render table dedup).
+  blockState(
+    block: string,
+    props: Readonly<Record<string, string>> | null,
+  ): { quads: BakedQuad[]; parts: BakedQuad[][]; slots: Array<{ weighted: boolean; options: Array<{ weight: number; quads: BakedQuad[] }> }>; cubeVariants: Array<{ weight: number; faces: Array<{ tex: string; uv: number }> }> | null } | null {
+    const sel = modelSlots(this.data, block, props);
+    if (!sel.length) return null;
+    const slots = sel.map((sl) => ({ weighted: sl.weighted, options: sl.refs.map((r) => ({ weight: r.weight ?? 1, quads: this.quadsFor(r) })) }));
+    const parts = slots.map((sl) => sl.options[0].quads);
+    // The same array for the same model combination, so states can share it.
     let quads: BakedQuad[];
-    if (refs.length === 1) quads = this.quadsFor(refs[0]);
+    if (parts.length === 1) quads = parts[0];
     else {
-      const key = refs.map((r) => `${modelKey(r.model)}|${r.x ?? 0}|${r.y ?? 0}|${r.uvlock ? 1 : 0}`).join("+");
+      const key = sel.map((sl) => { const r = sl.refs[0]; return `${modelKey(r.model)}|${r.x ?? 0}|${r.y ?? 0}|${r.uvlock ? 1 : 0}`; }).join("+");
       let q = this.combined.get(key);
-      if (!q) this.combined.set(key, (q = refs.flatMap((r) => this.quadsFor(r))));
+      if (!q) this.combined.set(key, (q = parts.flat()));
       quads = q;
     }
     if (!quads.length) return null;
-    return { quads, parts: refs.map((r) => this.quadsFor(r)), cubeFaces: refs.length === 1 ? this.plainCube(refs[0]) : null };
-  }
-
-  /** Six face textures if the reference is one full-block element, unrotated, default UVs, all faces culled. */
-  private plainCube(ref: ModelRef): string[] | null {
-    if (ref.x || ref.y) return null;
-    const els = this.elements(ref.model);
-    if (els.length !== 1) return null;
-    const e = els[0];
-    if (e.rotation || e.from.some((v) => v !== 0) || e.to.some((v) => v !== 16)) return null;
-    const order: FaceName[] = ["west", "east", "down", "up", "north", "south"];
-    const out: string[] = [];
-    for (const f of order) {
-      const face = e.faces[f];
-      if (!face || face.rot || face.cull !== f) return null;
-      if (face.uv && (face.uv[0] !== 0 || face.uv[1] !== 0 || face.uv[2] !== 16 || face.uv[3] !== 16)) return null;
-      out.push(face.tex);
+    let cubeVariants: Array<{ weight: number; faces: Array<{ tex: string; uv: number }> }> | null = null;
+    if (slots.length === 1) {
+      const faces = slots[0].options.map((o) => cubeFacesFromQuads(o.quads));
+      if (faces.every(Boolean)) cubeVariants = slots[0].options.map((o, i) => ({ weight: o.weight, faces: faces[i]! }));
     }
-    return out;
+    return { quads, parts, slots, cubeVariants };
   }
 }
