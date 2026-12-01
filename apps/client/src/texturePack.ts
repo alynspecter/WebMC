@@ -36,16 +36,24 @@ interface Manifest {
   entity?: string[];
 }
 
+/**
+ * Flowing liquids (water_flow, lava_flow) are 32 px textures that the game samples at full
+ * resolution, 16 px of them per block (LiquidBlockRenderer uses half of the sprite). Shrinking them
+ * to 16 px would drop every other pixel and lose the flow streaks, so a 16 px region is taken instead.
+ */
+const isFlowTexture = (url: string) => /\/(water|lava)_flow\.png$/.test(url);
+
 /** Decodes a PNG to 16x16 RGBA (first frame of animated strips; nearest-neighbour scaling). */
 async function decode(url: string): Promise<Uint8ClampedArray | null> {
   const res = await fetch(url);
   if (!res.ok) return null;
   const bmp = await createImageBitmap(await res.blob());
   const frame = Math.min(bmp.width, bmp.height);
+  const src = isFlowTexture(url) && frame >= TEX_SIZE * 2 ? frame / 2 : frame;
   const canvas = new OffscreenCanvas(TEX_SIZE, TEX_SIZE);
   const ctx = canvas.getContext("2d")!;
   ctx.imageSmoothingEnabled = false;
-  ctx.drawImage(bmp, 0, 0, frame, frame, 0, 0, TEX_SIZE, TEX_SIZE);
+  ctx.drawImage(bmp, 0, 0, src, src, 0, 0, TEX_SIZE, TEX_SIZE);
   bmp.close();
   return ctx.getImageData(0, 0, TEX_SIZE, TEX_SIZE).data;
 }
@@ -56,6 +64,7 @@ async function decodeFrames(url: string): Promise<Uint8ClampedArray[] | null> {
   if (!res.ok) return null;
   const bmp = await createImageBitmap(await res.blob());
   const w = bmp.width, n = Math.floor(bmp.height / w);
+  const src = isFlowTexture(url) && w >= TEX_SIZE * 2 ? w / 2 : w;
   if (n < 2) {
     bmp.close();
     return null;
@@ -66,7 +75,7 @@ async function decodeFrames(url: string): Promise<Uint8ClampedArray[] | null> {
   const out: Uint8ClampedArray[] = [];
   for (let i = 0; i < n; i++) {
     ctx.clearRect(0, 0, TEX_SIZE, TEX_SIZE);
-    ctx.drawImage(bmp, 0, i * w, w, w, 0, 0, TEX_SIZE, TEX_SIZE);
+    ctx.drawImage(bmp, 0, i * w, src, src, 0, 0, TEX_SIZE, TEX_SIZE);
     out.push(ctx.getImageData(0, 0, TEX_SIZE, TEX_SIZE).data);
   }
   bmp.close();

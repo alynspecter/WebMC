@@ -62,6 +62,54 @@ export class Hud {
     $("chat-log").innerHTML = "";
   }
 
+  private readonly portalCanvas = $("portal-overlay") as HTMLCanvasElement;
+  private portalImg: HTMLImageElement | null = null;
+  private portalFrametime = 1;
+  private portalDrawn = "";
+
+  /**
+   * Nether portal screen overlay (vanilla Gui.renderPortalOverlay): the animated nether_portal
+   * texture over the whole screen. `intensity` 0..1 is the player's spinning-effect intensity;
+   * below 1 the drawn alpha is intensity^4 * 0.8 + 0.2.
+   */
+  portal(intensity: number, tick: number): void {
+    const c = this.portalCanvas;
+    if (intensity <= 0) {
+      if (this.portalDrawn) {
+        c.getContext("2d")!.clearRect(0, 0, c.width, c.height);
+        this.portalDrawn = "";
+      }
+      return;
+    }
+    if (!this.portalImg) {
+      this.portalImg = new Image();
+      this.portalImg.src = "/textures/block/nether_portal.png";
+      fetch("/textures/block/nether_portal.png.mcmeta")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((m: { animation?: { frametime?: number } } | null) => (this.portalFrametime = m?.animation?.frametime ?? 1))
+        .catch(() => {});
+    }
+    const img = this.portalImg;
+    if (!img.complete || !img.naturalWidth) return;
+    const size = img.naturalWidth, frames = Math.max(1, Math.floor(img.naturalHeight / size));
+    const frame = Math.floor(tick / this.portalFrametime) % frames;
+    let a = intensity;
+    if (a < 1) a = a * a * a * a * 0.8 + 0.2;
+    const key = `${frame}:${a.toFixed(3)}`;
+    if (key === this.portalDrawn) return;
+    this.portalDrawn = key;
+    if (c.width !== size || c.height !== size) {
+      c.width = size;
+      c.height = size;
+    }
+    const g = c.getContext("2d")!;
+    g.imageSmoothingEnabled = false;
+    g.clearRect(0, 0, size, size);
+    g.globalAlpha = a;
+    g.drawImage(img, 0, frame * size, size, size, 0, 0, size, size);
+    g.globalAlpha = 1;
+  }
+
   private sprite(k: SpriteName, x: number, y: number): void {
     const img = this.images.get(k)!;
     if (img.complete && img.naturalWidth) this.ctx.drawImage(img, x, y);

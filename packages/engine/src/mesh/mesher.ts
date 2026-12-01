@@ -219,10 +219,13 @@ export function meshSection(padded: Uint16Array, t: RenderTable, light?: Uint8Ar
           }
           const ks = maskSky[j * 16 + i], kb = maskBlock[j * 16 + i], kt = maskTint[j * 16 + i];
           const same = (m: number) => mask[m] === key && maskSky[m] === ks && maskBlock[m] === kb && maskTint[m] === kt;
+          // Translucent faces (ice, glass) are not merged: nearby sections sort translucent quads by
+          // their centres, and a large merged ice quad could sort behind the water under it.
+          const mergeable = (((key - 1) >> 15) & 1) === 0;
           let w = 1;
-          while (i + w < 16 && same(j * 16 + i + w)) w++;
+          while (mergeable && i + w < 16 && same(j * 16 + i + w)) w++;
           let h = 1;
-          outer: while (j + h < 16) {
+          outer: while (mergeable && j + h < 16) {
             for (let q = 0; q < w; q++) if (!same((j + h) * 16 + i + q)) break outer;
             h++;
           }

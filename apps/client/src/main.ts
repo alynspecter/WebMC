@@ -451,7 +451,25 @@ class Game {
     this.meshes.remeshAll();
   }
 
+  /** Nether portal effect (LocalPlayer.spinningEffectIntensity) and last tick's value. */
+  private portalFx = 0;
+  private oPortalFx = 0;
+
+  /** True if the player's box overlaps a nether portal block. */
+  private inPortal(): boolean {
+    const m = this.session.player;
+    const r = 0.3;
+    for (let x = Math.floor(m.x - r); x <= Math.floor(m.x + r); x++)
+      for (let y = Math.floor(m.y); y <= Math.floor(m.y + m.height); y++)
+        for (let z = Math.floor(m.z - r); z <= Math.floor(m.z + r); z++)
+          if (this.a.registry.tryGet(this.store.getBlock(x, y, z))?.block === "nether_portal") return true;
+    return false;
+  }
+
   private tick(): void {
+    // Vanilla: +0.0125 per tick inside a portal (full after 4 s), -0.05 per tick outside.
+    this.oPortalFx = this.portalFx;
+    this.portalFx = this.session.playing && this.inPortal() ? Math.min(1, this.portalFx + 0.0125) : Math.max(0, this.portalFx - 0.05);
     this.updateBiomes();
     const t0 = performance.now();
     const s = this.session;
@@ -610,6 +628,7 @@ class Game {
     let viewProj: Float32Array | null = null;
     const view = this.viewBob(alpha);
     this.hud.eyeInWater = this.a.registry.tryGet(this.store.getBlock(Math.floor(cx), Math.floor(cy), Math.floor(cz)))?.block === "water";
+    this.hud.portal(this.oPortalFx + (this.portalFx - this.oPortalFx) * alpha, this.animTick);
     const tPre = performance.now();
     let smoke: EntityDraw[] = [];
     const stats = this.a.renderer.render({ x: cx, y: cy, z: cz, yaw: this.yaw, pitch: this.pitch, fovDeg: 70 * (this.oFovMod + (this.fovMod - this.oFovMod) * alpha), view }, { renderDistanceChunks: this.renderDistance, skyColor: sky, brightness }, overlay, (vp, fog) => {

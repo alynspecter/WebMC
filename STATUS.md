@@ -17,6 +17,15 @@ Evidence levels:
 - **fixture**: works against `tools/fixture-server.ts`. This fixture uses our own encoders, so it only proves the client agrees with itself.
 - **live**: confirmed against a real server.
 
+## Pass 17: ice, flowing lava, portal overlay (2026-11-30)
+
+- **Water under ice showed through in dark-blue patches:** ice top faces were merged into large quads. Nearby sections sort translucent quads by their centres, and a big merged ice quad could sort behind the small water quads under it, so the water was drawn over the ice. Translucent cube faces (ice, glass, slime) are no longer merged, as in the game.
+  - Checked live on a frozen river (81 ice-over-water cells): the patches are gone.
+- **Flowing water and lava textures:** `water_flow` and `lava_flow` are 32 px textures that the game samples 16 px per block at full resolution. They were shrunk to 16 px, which dropped every other pixel and lost the flow pattern; a full-resolution 16 px region is used now. Not checked live, since there's no flowing lava near the test spawn.
+- **Nether portal overlay:** the animated `nether_portal` texture over the screen while standing in a portal, as vanilla `Gui.renderPortalOverlay` does. Intensity rises 0.0125 per tick inside (full after 4 s) and falls 0.05 per tick outside; alpha is `i^4·0.8 + 0.2` below full.
+  - Checked live by forcing the in-portal state: 50 ticks gave intensity 0.625 and alpha 0.32, with the overlay drawn under the hotbar.
+  - Not done: the screen wobble.
+
 ## Pass 16: random block variants and offsets (2026-11-30)
 
 - **Random variants:** blocks with weighted variants now pick per position, like the game. That's stone, deepslate, dirt, sand, red sand, netherrack (16 variants), bedrock, podzol, mycelium, concrete powder, lily pads, sea pickles, fire, bamboo, chorus and turtle eggs.
