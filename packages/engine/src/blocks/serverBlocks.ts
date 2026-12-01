@@ -1,7 +1,9 @@
 import { BlockRegistry, type BlockProperties, type Box16, type BlockTextures } from "./registry";
+import type { BakedQuad } from "./model";
 import { blockHardness } from "./hardness";
 import { geometryFor } from "./geometry";
 import { stateTextures } from "./blockTextures";
+import { JarModelResolver, type JarBlockData } from "./jarModels";
 
 /**
  * Builds the engine registry from a server's global block-state table
@@ -133,12 +135,56 @@ function stateName(block: string, p: Readonly<Record<string, string>> | null): s
   return `${block}[${Object.entries(p).map(([k, v]) => `${k}=${v}`).join(",")}]`;
 }
 
-export function buildServerRegistry(states: BlockStateTable): BlockRegistry {
+/**
+ * Per-face textures (icons, particles, breaking) for a block drawn from model quads: for each
+ * direction, the texture of the largest quad facing that way, else the model's most used texture.
+ * Using the model's own names keeps the texture array to what the game models need.
+ */
+function quadFaceTextures(quads: readonly BakedQuad[]): BlockTextures {
+  const best: Array<{ tex: string; area: number } | undefined> = [];
+  const count = new Map<string, number>();
+  for (const q of quads) {
+    count.set(q.tex, (count.get(q.tex) ?? 0) + 1);
+    if (q.normal > 5) continue;
+    const p = q.pos;
+    const ax = p[3] - p[0], ay = p[4] - p[1], az = p[5] - p[2], bx = p[9] - p[0], by = p[10] - p[1], bz = p[11] - p[2];
+    const area = Math.hypot(ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx);
+    const cur = best[q.normal];
+    if (!cur || area > cur.area) best[q.normal] = { tex: q.tex, area };
+  }
+  const common = [...count.entries()].sort((x, y) => y[1] - x[1])[0]?.[0] ?? "";
+  const t = (i: number) => best[i]?.tex ?? common;
+  return { west: t(0), east: t(1), bottom: t(2), top: t(3), north: t(4), south: t(5) };
+}
+
+/**
+ * Blocks kept on the hand-written path even with game models: the grass block (its side overlay is
+ * composited into one texture with a tint marker) and redstone wire (colour per power level).
+ */
+const KEEP_HAND = /^(grass_block|redstone_wire)$/;
+
+/**
+ * `jar`: the game's block models from the player's JAR (assets/models/blocks.json). When given,
+ * every block the game draws with a model takes its appearance from it; collision, outline and
+ * render layer still come from the classification above. Without it (no import), the hand-written
+ * shapes are used.
+ */
+export function buildServerRegistry(states: BlockStateTable, jar?: JarBlockData | null): BlockRegistry {
   const reg = new BlockRegistry();
   if (states[0]?.[0] !== "air") throw new Error("Block state 0 must be air");
+  const resolver = jar ? new JarModelResolver(jar) : null;
   for (let i = 1; i < states.length; i++) {
     const [block, p] = states[i];
-    const c = classify(block, p);
+    let c = classify(block, p);
+    if (resolver && c.shape !== "none" && c.shape !== "liquid" && !KEEP_HAND.test(block)) {
+      const m = resolver.blockState(block, p);
+      if (m && m.cubeFaces && c.shape === "cube") {
+        const [west, east, bottom, top, north, south] = m.cubeFaces;
+        c = { ...c, textures: { west, east, bottom, top, north, south } };
+      } else if (m) {
+        c = { ...c, quads: m.quads, quadParts: m.parts, elements: undefined, textures: quadFaceTextures(m.quads) };
+      }
+    }
     const def = reg.register({ ...c, name: stateName(block, p), textures: c.shape === "none" ? undefined : (c.textures ?? stateTextures(block, p) ?? texturesFor(c.block ?? block, p)) });
     if (def.id !== i) throw new Error(`Registry id ${def.id} does not match state id ${i}`);
   }

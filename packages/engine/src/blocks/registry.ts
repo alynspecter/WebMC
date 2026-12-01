@@ -61,6 +61,10 @@ export interface BlockProperties {
   elements?: readonly ModelElement[];
   /** Whole-model rotation for `elements` (blockstate x/y, degrees). */
   modelRot?: { x?: number; y?: number };
+  /** Already-baked quads (the game's block models); drawn for any shape except liquids. */
+  quads?: BakedQuad[];
+  /** The same quads as shared pieces (multipart blocks), so the render table stores each piece once. */
+  quadParts?: ReadonlyArray<readonly BakedQuad[]>;
 }
 
 export interface BlockDef {
@@ -88,6 +92,8 @@ export interface BlockDef {
   readonly faceTextures: readonly string[];
   /** Baked model quads (empty when the block draws its boxes). */
   readonly quads: readonly BakedQuad[];
+  /** `quads` as shared pieces (one piece for single models). */
+  readonly quadParts: ReadonlyArray<readonly BakedQuad[]>;
 }
 
 export const SHAPE_CODE: Record<BlockShape, number> = { none: 0, cube: 1, cross: 2, liquid: 3, box: 4 };
@@ -108,8 +114,13 @@ export interface RenderTable {
   liquidDrop: Uint8Array;
   /** Per box: texture shift (3 signed values, 1/16 units) and 1 = rotate the top/bottom texture 90°. */
   boxShift: Int8Array;
-  /** Model quads of state i are quads [quadStart[i] .. quadStart[i+1]). */
-  quadStart: Uint32Array;
+  /**
+   * Model quads of state i: pieces partStart[i] .. partStart[i+1]; piece p is quads
+   * [partQuad[p] .. partQuad[p] + partLen[p]). Each distinct piece is stored once.
+   */
+  partStart: Uint32Array;
+  partQuad: Uint32Array;
+  partLen: Uint16Array;
   /** Per quad: 4 x (x, y, z) in 1/16 block, then 4 x (u, v) in pixels (20 floats). */
   quadData: Float32Array;
   /** Per quad: texture layer, shading normal code, cull direction (-1 none), tint kind. */
@@ -183,8 +194,10 @@ export class BlockRegistry {
       boxShift: p.boxShift ?? [],
       collision: p.collision ?? (solid ? (shape === "box" && boxes.length ? boxes : [FULL_BOX]) : []),
       faceTextures,
-      quads: p.elements ? bakeModel(p.elements, p.modelRot) : [],
+      quads: p.quads ?? (p.elements ? bakeModel(p.elements, p.modelRot) : []),
+      quadParts: [],
     };
+    (def as { quadParts: ReadonlyArray<readonly BakedQuad[]> }).quadParts = p.quadParts ?? (def.quads.length ? [def.quads] : []);
     this.defs.push(def);
     this.names.set(def.name, def);
     if (!this.byBlock.has(base)) this.byBlock.set(base, def);
@@ -236,6 +249,20 @@ export class BlockRegistry {
 
   buildRenderTable(textureLayer: (name: string) => number): RenderTable {
     const n = this.defs.length;
+    // Many states share one baked quad list (every rotation-free stair, fence or wall state with
+    // the same model): store each distinct list once.
+    const pieceIndex = new Map<readonly BakedQuad[], number>();
+    let uniqueQuads = 0, pieceRefs = 0;
+    for (const d of this.defs)
+      for (const piece of d.quadParts) {
+        pieceRefs++;
+        if (piece.length && !pieceIndex.has(piece)) {
+          pieceIndex.set(piece, pieceIndex.size);
+          uniqueQuads += piece.length;
+        }
+      }
+    const pieceStart = new Uint32Array(pieceIndex.size);
+    const pieceWritten = new Uint8Array(pieceIndex.size);
     const table: RenderTable = {
       count: n,
       shape: new Uint8Array(n),
@@ -246,15 +273,18 @@ export class BlockRegistry {
       boxes: new Uint8Array(this.defs.reduce((a, d) => a + d.boxes.length, 0) * 6),
       boxShift: new Int8Array(this.defs.reduce((a, d) => a + d.boxes.length, 0) * 4),
       liquidDrop: new Uint8Array(n),
-      quadStart: new Uint32Array(n + 1),
-      quadData: new Float32Array(this.defs.reduce((a, d) => a + d.quads.length, 0) * 20),
-      quadMeta: new Int16Array(this.defs.reduce((a, d) => a + d.quads.length, 0) * 4),
+      partStart: new Uint32Array(n + 1),
+      partQuad: new Uint32Array(pieceRefs),
+      partLen: new Uint16Array(pieceRefs),
+      quadData: new Float32Array(uniqueQuads * 20),
+      quadMeta: new Int16Array(uniqueQuads * 4),
       faceTint: new Uint8Array(n * 6),
       water: new Uint8Array(n),
       waterId: this.defs.find((d) => d.block === "water" && d.shape === "liquid" && (d.properties?.level ?? "0") === "0")?.id ?? 0,
     };
     let at = 0;
     let qa = 0;
+    let pa = 0;
     for (const d of this.defs) {
       table.shape[d.id] = SHAPE_CODE[d.shape];
       table.layer[d.id] = LAYER_CODE[d.layer];
@@ -270,15 +300,27 @@ export class BlockRegistry {
         table.liquidDrop[d.id] = Math.max(1, Math.round(16 - (16 * amount) / 9));
       }
       if (d.shape !== "liquid" && (d.properties?.waterlogged === "true" || /^(seagrass|tall_seagrass|kelp|kelp_plant)$/.test(d.block))) table.water[d.id] = 1;
-      table.quadStart[d.id] = qa;
-      for (const q of d.quads) {
+      table.partStart[d.id] = pa;
+      for (const piece of d.quadParts) {
+        if (!piece.length) continue;
+        const pi = pieceIndex.get(piece)!;
+        if (!pieceWritten[pi]) {
+          pieceWritten[pi] = 1;
+          pieceStart[pi] = qa;
+          for (const q of piece) {
         table.quadData.set(q.pos, qa * 20);
         table.quadData.set(q.uv, qa * 20 + 12);
         table.quadMeta[qa * 4] = textureLayer(q.tex);
         table.quadMeta[qa * 4 + 1] = q.normal;
         table.quadMeta[qa * 4 + 2] = q.cull;
-        table.quadMeta[qa * 4 + 3] = tintKindOf(q.tex);
+        // Game models tint only faces with a tintindex; hand models tint by texture name.
+        table.quadMeta[qa * 4 + 3] = q.tint === false ? 0 : tintKindOf(q.tex);
         qa++;
+          }
+        }
+        table.partQuad[pa] = pieceStart[pi];
+        table.partLen[pa] = piece.length;
+        pa++;
       }
       table.boxStart[d.id] = at;
       d.boxes.forEach((b, bi) => {
@@ -289,7 +331,7 @@ export class BlockRegistry {
       });
     }
     table.boxStart[n] = at;
-    table.quadStart[n] = qa;
+    table.partStart[n] = pa;
     return table;
   }
 

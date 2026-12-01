@@ -72,7 +72,10 @@ describe("game asset import", () => {
       expect(r.data).toBe(1);
       expect(readFileSync(join(root, "assets/textures/block/stone.png")).equals(png)).toBe(true);
       expect(readFileSync(join(root, "assets/data/tags/block/logs.json"), "utf8")).toBe('{"values":[]}');
-      expect(existsSync(join(root, "assets/models"))).toBe(false);
+      // Block models are bundled into one file (not copied as a folder).
+      expect(existsSync(join(root, "assets/models/block"))).toBe(false);
+      const bundle = JSON.parse(readFileSync(join(root, "assets/models/blocks.json"), "utf8"));
+      expect(bundle.models["block/stone"]).toEqual({});
       expect(existsSync(join(root, "evil.txt"))).toBe(false);
       expect(existsSync(join(root, "assets/evil.txt"))).toBe(false);
       expect(JSON.parse(readFileSync(join(root, "assets/textures/_list.json"), "utf8"))).toEqual({ directories: ["block", "entity"], files: [] });

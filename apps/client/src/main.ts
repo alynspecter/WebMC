@@ -20,6 +20,7 @@ import {
   type RayHit,
   type SectionMesh,
   registerLayerModels,
+  type JarBlockData,
   type EntityLayersFile,
 } from "@webcraft/engine";
 import { DATA_COMPONENT_TYPES, ENTITY_TYPES, GAME_VERSION, ITEMS, PROTOCOL_VERSION, ProtocolConnection, queryStatus, streamZlib, textToPlain, type DecodedChunk } from "@webcraft/protocol";
@@ -53,7 +54,13 @@ let playJobs = 2;
 /** Builds registry, renderer and workers from the client's own block table and included textures. */
 async function loadAssets(): Promise<Assets> {
   if (assets) return assets;
-  const registry = buildServerRegistry(BLOCK_STATES);
+  // Block models from the game JAR (assets/models/blocks.json, written by the import); without
+  // them the hand-written block shapes are used.
+  const jarBlocks = await fetch("/models/blocks.json")
+    .then((r) => (r.ok ? (r.json() as Promise<JarBlockData>) : null))
+    .catch(() => null);
+  const registry = buildServerRegistry(BLOCK_STATES, jarBlocks);
+  if (jarBlocks) console.info(`Block models from the game JAR: ${Object.keys(jarBlocks.blockstates).length} blockstates`);
   const shapes = buildBlockShapes(registry);
   // Textures from the project's textures/ folder; procedural textures fill anything missing.
   // Block textures used outside block states: breaking stages, item frames.

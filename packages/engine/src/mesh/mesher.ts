@@ -141,6 +141,7 @@ export function meshSection(padded: Uint16Array, t: RenderTable, light?: Uint8Ar
           if (id === UNLOADED_BLOCK) continue;
           const shape = t.shape[id];
           if (shape !== SHAPE_CUBE) continue; // liquids are meshed per block below
+          if (t.partStart[id + 1] > t.partStart[id]) continue; // model cubes (rotated logs, ...) are drawn as quads below
           if (t.layer[id] === LAYER_INVISIBLE) continue;
           const nx = c[0] + n[0] * sign;
           const ny = c[1] + n[1] * sign;
@@ -232,9 +233,10 @@ export function meshSection(padded: Uint16Array, t: RenderTable, light?: Uint8Ar
           emitLiquid(lb, padded, t, id, x, y, z, isOpaque, ownLight(x, y, z));
           continue;
         }
-        if (shape === SHAPE_BOX && t.quadStart[id + 1] > t.quadStart[id]) {
+        if (t.partStart[id + 1] > t.partStart[id]) {
           const buf = t.layer[id] === LAYER_TRANSLUCENT ? transBuf : opaqueBuf;
-          for (let k = t.quadStart[id]; k < t.quadStart[id + 1]; k++) {
+          for (let p = t.partStart[id]; p < t.partStart[id + 1]; p++)
+          for (let k = t.partQuad[p], end = k + t.partLen[p]; k < end; k++) {
             buf.tint = tintWord(t.quadMeta[k * 4 + 3], x, z);
             emitModelQuad(buf, padded, t, k, x, y, z, isOpaque, ownLight(x, y, z));
           }

@@ -5,6 +5,9 @@ import { allFaces, boxUvFaces, type FaceName, type ModelElement, type ModelFace 
  * Geometry of non-cube blocks, from their block-state properties: render boxes, collision boxes
  * (what the server checks movement against, so they follow Java Edition's shapes exactly where
  * known) and outline boxes. Units are 1/16 block; north = -Z.
+ *
+ * The render geometry here is the fallback: with imported assets, blocks are drawn from the
+ * game's own block models (jarModels.ts). Collision and outline boxes are always used.
  */
 export interface BlockGeometry {
   render: Box16[];

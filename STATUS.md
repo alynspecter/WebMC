@@ -17,6 +17,23 @@ Evidence levels:
 - **fixture**: works against `tools/fixture-server.ts`. This fixture uses our own encoders, so it only proves the client agrees with itself.
 - **live**: confirmed against a real server.
 
+## Pass 15: block models from the player's JAR (2026-11-30)
+
+- **Before:** every non-cube block shape was rebuilt by hand in `geometry.ts` (end portal frame, torches, anvils and so on), and odd blocks had to be found and fixed one by one.
+- **Now:** the importer bundles the JAR's 1,288 blockstates and 2,883 block models into `assets/models/blocks.json` (1.8 MB, not published). Existing imports get it automatically.
+- **Resolver** (`engine/src/blocks/jarModels.ts`): variants and multipart conditions, parent models, texture variables (including 26.x `sprite` objects), x/y rotation, uvlock, element rotation, face UV and rotation, named cullfaces, tintindex and shade-direction overrides. Unit-tested.
+- **Coverage:**
+  - 32,159 block states are drawn from the game's model quads.
+  - 3,093 plain cubes keep the merged-face path with the model's textures.
+  - The rest are liquids, air, and blocks the game draws in code (chests, beds, signs, banners, shulker boxes, skulls), which keep the hand shapes. So do the grass block (overlay tint) and redstone wire (power colours).
+- **Physics:** collision, outlines and solidity are unchanged; they still come from the existing classification.
+- **Size:**
+  - The render table stores each model piece once (multipart blocks share pieces): 86,191 quads, 6.9 MB. Without sharing it was 427k quads, about 34 MB.
+  - Texture-array layers dropped to 1,698 from 1,813, because face textures now come from the model.
+  - Building the registry takes about 1.7 s at startup.
+- **Checked live** on the test server: end portal frames with eyes (correct facing), anvils, a corner wool stair, fences, trapdoors, a barrel and campfires.
+- **Not done:** random variants (weighted models, such as rotated stone or grass) use the first entry. Flower/grass random offsets and the `ambientocclusion: false` flag aren't applied.
+
 ## Pass 14: mob models from the player's JAR (2026-11-30)
 
 - **Why only some mobs had models:** the JAR holds model files for blocks and items (4,195) but none for mobs. Mob geometry is built in the game's code (282 model classes), so the 53 models so far were written by hand.

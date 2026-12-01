@@ -85,6 +85,7 @@ WebMC ships no Mojang files. `npm run import-assets` reads your own `26.3.jar` a
 |---|---|---|
 | `assets/minecraft/textures/` | `assets/textures/` | Blocks, items, mobs, GUI, font, particles |
 | `data/minecraft/` | `assets/data/` | Developer tools only |
+| `assets/minecraft/blockstates/`, `models/block/` | `assets/models/blocks.json` | Every block's shape and textures |
 | Mob model geometry (built in the game's code) | `assets/models/entity_layers.json` | Mob, boat and minecart models |
 
 It looks for the JAR in this order:

@@ -45,6 +45,15 @@ The JAR path comes from, in order:
 3. the `WEBCRAFT_MINECRAFT_JAR` environment variable;
 4. the launcher's default `versions/26.3/26.3.jar` (Windows, macOS, Linux).
 
+**Block models.** The importer bundles the JAR's `blockstates/` and `models/block/` (1,288 + 2,883 files) into `assets/models/blocks.json`. `engine/src/blocks/jarModels.ts` resolves each block state:
+- the blockstate's variants or multipart conditions give model references with x/y rotation and uvlock;
+- each model's parent chain is followed, merging texture variables (including 26.x `{ sprite }` objects) and taking the nearest elements;
+- `bakeModel` produces quads with element rotation (axis or x/y/z form), face UV and rotation, named cullfaces turned with the model, tintindex flags and shade-direction overrides.
+
+Unrotated full cubes with default UVs keep the merged-face path with the model's textures; everything else is drawn from quads, for any shape. The render table stores each distinct model piece once (multipart blocks share pieces): about 86k quads, 6.9 MB.
+
+Collision, outline, solidity and render layer still come from the classification in `serverBlocks.ts`, so physics doesn't depend on the import. Blocks the game draws in code (chests, beds, signs, banners, shulker boxes, skulls; their JSON has no elements), plus the grass block and redstone wire, keep the hand-written shapes. So does every block when no assets are imported.
+
 **Entity models.** Mob geometry isn't stored as data in the JAR; the game builds it in code (`LayerDefinitions.createRoots`). `packages/bridge/src/jvm/` holds the tools that read it:
 - a class-file reader and a small bytecode interpreter;
 - the interpreter runs that method from the JAR's own classes. Library classes are small stand-ins, and calls into anything else (codecs, rendering) return an inert value and are logged.

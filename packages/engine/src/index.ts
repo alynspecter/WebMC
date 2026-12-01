@@ -30,6 +30,7 @@ export * from "./data/tagCheck";
 export * from "./blocks/hardness";
 export * from "./entity/models";
 export * from "./entity/layerModels";
+export * from "./blocks/jarModels";
 export * from "./render/entityRenderer";
 export { candleFlames } from "./blocks/geometry";
 export * from "./blocks/model";

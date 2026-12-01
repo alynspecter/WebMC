@@ -129,6 +129,28 @@ export interface ImportResult {
 }
 
 const LAYERS_FILE = join("models", "entity_layers.json");
+const BLOCKS_FILE = join("models", "blocks.json");
+
+/**
+ * The game's block models, bundled into one file for the client: every blockstates/*.json and
+ * models/block/*.json from the JAR, keyed "stone" and "block/stone".
+ */
+function writeBlockModels(zip: Buffer, entries: ReturnType<typeof zipEntries>, dir: string, log: (s: string) => void): number {
+  const blockstates: Record<string, unknown> = {};
+  const models: Record<string, unknown> = {};
+  const parse = (e: ZipEntry) => JSON.parse(zipRead(zip, e).toString("utf8").replace(/^﻿/, ""));
+  for (const e of entries) {
+    if (!e.name.endsWith(".json")) continue;
+    if (e.name.startsWith("assets/minecraft/blockstates/")) blockstates[e.name.slice(29, -5)] = parse(e);
+    else if (e.name.startsWith("assets/minecraft/models/block/")) models[`block/${e.name.slice(30, -5)}`] = parse(e);
+  }
+  const out = join(dir, BLOCKS_FILE);
+  mkdirSync(dirname(out), { recursive: true });
+  writeFileSync(out, JSON.stringify({ blockstates, models }));
+  const n = Object.keys(blockstates).length;
+  log(`Bundled ${n} blockstates and ${Object.keys(models).length} block models`);
+  return n;
+}
 
 /** Writes entity model layers from the JAR into `dir/models/`. Returns the layer count, or throws. */
 function writeEntityLayers(zip: Buffer, entries: ReturnType<typeof zipEntries>, dir: string, log: (s: string) => void): number {
@@ -145,15 +167,18 @@ function writeEntityLayers(zip: Buffer, entries: ReturnType<typeof zipEntries>, 
   return n;
 }
 
-/** True if the entity model layers have been extracted. */
+/** True if the model files (entity layers and block models) have been imported. */
 export function entityLayersPresent(root: string): boolean {
-  return existsSync(join(root, ASSETS_DIR, LAYERS_FILE));
+  return existsSync(join(root, ASSETS_DIR, LAYERS_FILE)) && existsSync(join(root, ASSETS_DIR, BLOCKS_FILE));
 }
 
-/** Extracts only the entity model layers (assets already imported without them). */
+/** Imports only the model files (assets imported before these existed). */
 export function importEntityLayers(jarPath: string, root: string, log: (s: string) => void = () => {}): number {
   const zip = readFileSync(jarPath);
-  return writeEntityLayers(zip, zipEntries(zip), join(root, ASSETS_DIR), log);
+  const entries = zipEntries(zip);
+  const dir = join(root, ASSETS_DIR);
+  if (!existsSync(join(dir, BLOCKS_FILE))) writeBlockModels(zip, entries, dir, log);
+  return existsSync(join(dir, LAYERS_FILE)) ? 0 : writeEntityLayers(zip, entries, dir, log);
 }
 
 /** True if assets/ holds an import (the stamp, and textures/block present). */
@@ -203,6 +228,11 @@ export function importAssets(jarPath: string, root: string, log: (s: string) => 
     layers = writeEntityLayers(zip, entries, tmp, log);
   } catch (e) {
     log(`Warning: entity models could not be extracted (${(e as Error).message}); using built-in models.`);
+  }
+  try {
+    writeBlockModels(zip, entries, tmp, log);
+  } catch (e) {
+    log(`Warning: block models could not be read (${(e as Error).message}); using built-in block shapes.`);
   }
   writeFileSync(join(tmp, STAMP), JSON.stringify({ jar: jarPath, version: GAME_VERSION, textures: counts.textures, data: counts.data, layers, at: new Date().toISOString() }, null, 2));
   rmSync(dest, { recursive: true, force: true });
