@@ -1,5 +1,6 @@
 {
   "listenPort": 8787,
   "token": "dev-local-token",
+  "lan": false,
   "minecraftJar": ""
 }

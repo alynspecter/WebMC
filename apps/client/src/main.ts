@@ -122,7 +122,14 @@ function loadFields(): void {
   if (hash.get("bridge")) $<HTMLInputElement>("f-bridge").value = hash.get("bridge")!;
   if (hash.get("token")) $<HTMLInputElement>("f-token").value = hash.get("token")!;
   if (hash.size) history.replaceState(null, "", location.pathname);
+  // Opened from another PC on the network: the bridge runs on the PC that served this page.
+  const bridge = $<HTMLInputElement>("f-bridge");
+  const page = location.hostname;
+  if (!hash.get("bridge") && page && !isLoopback(page) && /^wss?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:|\/|$)/.test(bridge.value)) {
+    bridge.value = bridge.value.replace(/^(wss?:\/\/)(\[[^\]]*\]|[^:/]+)/, `$1${page.includes(":") ? `[${page}]` : page}`);
+  }
 }
+const isLoopback = (h: string) => h === "localhost" || h === "127.0.0.1" || h === "[::1]" || h === "::1";
 function saveFields(): void {
   const o: Record<string, string> = {};
   for (const f of fields) o[f] = $<HTMLInputElement>(`f-${f}`).value;

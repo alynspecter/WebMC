@@ -93,10 +93,22 @@ if errorlevel 1 (
   goto :fail
 )
 
+rem In LAN mode the bridge replaces the example token on its first start: read it again.
+for /f "usebackq delims=" %%t in (`powershell -NoProfile -Command "try { (Get-Content -Raw 'bridge.config.json' | ConvertFrom-Json).token } catch { '' }"`) do set "TOKEN=%%t"
+
 rem The URL contains "&", so it is only ever used inside quotes (never echoed bare).
 set "URL=http://127.0.0.1:5173/#bridge=ws://127.0.0.1:8787&token=%TOKEN%"
 echo [open ] http://127.0.0.1:5173/ ^(bridge and token filled in^)
 if not "%WEBCRAFT_NO_BROWSER%"=="1" start "" "%URL%"
+rem LAN mode ("lan": true in bridge.config.json): show the address other PCs on the network open.
+set "LAN="
+for /f "usebackq delims=" %%l in (`powershell -NoProfile -Command "try { if ((Get-Content -Raw 'bridge.config.json' | ConvertFrom-Json).lan -eq $true) { 'yes' } } catch { }"`) do set "LAN=%%l"
+if "%LAN%"=="yes" (
+  echo.
+  echo [lan  ] Other PCs on your network can play too. On each, open one of:
+  for /f "usebackq delims=" %%a in (`powershell -NoProfile -Command "Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } | ForEach-Object { $_.IPAddress }"`) do echo         "http://%%a:5173/#bridge=ws://%%a:8787&token=%TOKEN%"
+  echo         If they cannot connect, allow Node.js through the Windows firewall for the network type this PC uses, private or public.
+)
 echo.
 echo WebCraft is running. Keep the "WebCraft bridge" and "WebCraft client" windows open while you play.
 echo To stop: close those two windows (or press Ctrl+C in them).

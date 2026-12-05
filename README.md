@@ -75,6 +75,16 @@ npm run dev                # terminal 2: the client, open http://127.0.0.1:5173
 
 Open the URL the bridge prints (`http://127.0.0.1:5173/#bridge=...&token=...`) to have the bridge address and token filled in.
 
+## Playing together on a local network
+
+One PC can host WebMC for every PC in the house: the others need only a browser.
+
+1. On the host PC, set `"lan": true` in `bridge.config.json`, then start WebMC as usual (`start-webcraft.bat`, or `npm run bridge` and `npm run dev`).
+2. The bridge window (and the launcher) prints an address like `http://192.168.1.20:5173/#bridge=ws://192.168.1.20:8787&token=...`. Open it in a browser on each other PC.
+3. Every player enters their own username and connects. The bridge relays each player separately, all at the same time.
+
+In LAN mode the bridge and the client listen on the local network. Players still need the token, and the bridge accepts only pages served by the host PC. On the first LAN start, the bridge replaces the example token `dev-local-token` with a random one and saves it in `bridge.config.json`. If other PCs cannot connect, allow Node.js through the Windows firewall for the network type the host PC uses (private or public).
+
 ## Game assets (textures)
 
 WebMC ships no Mojang files. `npm run import-assets` reads your own `26.3.jar` and copies:
@@ -130,6 +140,7 @@ These match the Java client:
 
 - **"Target ... is not in the bridge allowlist":** you set `allowedTargets` in `bridge.config.json`; add the server's `host:port` there or remove the list to allow any server.
 - **Pink or speckled placeholder textures:** the assets weren't imported. Run `npm run import-assets -- --jar "path/to/26.3.jar"`.
+- **Another PC on the network cannot connect:** set `"lan": true` in `bridge.config.json` on the host PC and restart the bridge and the client; use the address the bridge prints, not `127.0.0.1`; check that the Windows firewall allows Node.js.
 - **Disconnected while logging in:** the server is probably in online mode. WebMC needs offline mode, or a proxy that allows offline players.
 - **Low FPS:**
   - lower the render distance or the **Render scale** on the connect screen;
@@ -144,7 +155,7 @@ The code is a set of npm workspaces in TypeScript:
 | `packages/protocol` | Protocol 777 packets, chunk, NBT, item and entity-data decoding |
 | `packages/engine` | Blocks, models, meshing, lighting, physics, WebGL2 renderer, culling |
 | `packages/session` | Game state from server packets: world, entities, inventory, containers, movement |
-| `packages/bridge` | WebSocket↔TCP relay (token, origin check, optional target allowlist); asset importer; skin proxy |
+| `packages/bridge` | WebSocket↔TCP relay for any number of players (token, origin check, optional target allowlist, LAN mode); asset importer; skin proxy |
 | `apps/client` | The browser app: input, HUD, screens, entity scene, particles |
 
 The details are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).

@@ -1,5 +1,6 @@
 import { defineConfig, type Plugin } from "vite";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { hostname } from "node:os";
 import { resolve, normalize, sep } from "node:path";
 
 /**
@@ -127,10 +128,27 @@ function texturesPlugin(): Plugin {
   };
 }
 
+/**
+ * LAN mode ("lan": true in bridge.config.json, or WEBCRAFT_LAN=1): serve the client on every
+ * interface so other PCs on the local network can open it, like the bridge does.
+ */
+function lanMode(): boolean {
+  if (process.env.WEBCRAFT_LAN === "1") return true;
+  try {
+    return (JSON.parse(readFileSync(resolve(import.meta.dirname, "../../bridge.config.json"), "utf8")) as { lan?: boolean }).lan === true;
+  } catch {
+    return false;
+  }
+}
+const lan = lanMode();
+const host = lan ? "0.0.0.0" : "127.0.0.1";
+// IP addresses are always accepted; this PC's name is added for players who type it instead.
+const allowedHosts = lan ? [hostname().toLowerCase(), `${hostname().toLowerCase()}.local`] : [];
+
 export default defineConfig({
   plugins: [texturesPlugin()],
-  server: { port: 5173, strictPort: true, host: "127.0.0.1" },
-  preview: { port: 4173, strictPort: true, host: "127.0.0.1" },
+  server: { port: 5173, strictPort: true, host, allowedHosts },
+  preview: { port: 4173, strictPort: true, host, allowedHosts },
   worker: { format: "es" },
   build: { target: "es2022" },
 });

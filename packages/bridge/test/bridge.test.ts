@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { createServer, type Server, type Socket } from "node:net";
 import { WebSocket } from "ws";
-import { startBridge, CLOSE, targetAllowed, type Bridge } from "../src/bridge";
+import { startBridge, CLOSE, defaultOrigins, lanAddresses, targetAllowed, type Bridge } from "../src/bridge";
 
 let cleanup: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
@@ -135,6 +135,41 @@ describe("bridge", () => {
     await Promise.all(clients.map(nextText));
     expect(b.connections).toBe(3);
     expect(srv.sockets).toHaveLength(3);
+  });
+
+  it("lists this PC's network addresses and name as client origins only in LAN mode", () => {
+    expect(defaultOrigins(false, ["192.168.1.20"], "GamePC")).toEqual(["http://localhost:5173", "http://localhost:4173", "http://127.0.0.1:5173", "http://127.0.0.1:4173"]);
+    const lan = defaultOrigins(true, ["192.168.1.20"], "GamePC");
+    expect(lan).toContain("http://192.168.1.20:5173");
+    expect(lan).toContain("http://gamepc:5173");
+    expect(lan).toContain("http://gamepc.local:4173");
+    expect(lan).not.toContain("http://192.168.1.21:5173");
+  });
+
+  it("in LAN mode accepts the client served from this PC's network address, from several players", async () => {
+    const ip = lanAddresses()[0];
+    if (!ip) return; // no network on this machine
+    const srv = await tcpServer();
+    const b = await startBridge({ listenHost: "0.0.0.0", listenPort: 0, allowedTargets: [`127.0.0.1:${srv.port}`], log: () => {} });
+    cleanup.push(() => b.close());
+    const origin = `http://${ip}:5173`;
+    const open = (o: string) =>
+      new Promise<WebSocket>((resolve, reject) => {
+        const ws = new WebSocket(`ws://${ip}:${b.port}`, { origin: o });
+        ws.once("open", () => resolve(ws));
+        ws.once("error", reject);
+        cleanup.push(() => ws.terminate());
+      });
+    await expect(open("http://198.51.100.7:5173")).rejects.toThrow(/403/);
+    const players = await Promise.all([open(origin), open(origin), open("http://127.0.0.1:5173")]);
+    for (const ws of players) ws.send(JSON.stringify({ op: "connect", host: "127.0.0.1", port: srv.port, token: b.token }));
+    expect(await Promise.all(players.map(nextText))).toEqual(players.map(() => ({ op: "connected" })));
+    expect(b.connections).toBe(3);
+  });
+
+  it("outside LAN mode rejects a client page served from a network address", async () => {
+    const b = await bridge(["*"]);
+    await expect(client(b, "http://192.168.1.20:5173")).rejects.toThrow(/403/);
   });
 
   it("rejects (instead of crashing) when the port is already in use", async () => {

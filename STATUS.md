@@ -17,6 +17,17 @@ Evidence levels:
 - **fixture**: works against `tools/fixture-server.ts`. This fixture uses our own encoders, so it only proves the client agrees with itself.
 - **live**: confirmed against a real server.
 
+## Pass 22: several players over the local network (2026-12-04)
+
+- **LAN mode** (`"lan": true` in `bridge.config.json`, or `WEBCRAFT_LAN=1`):
+  - the bridge and the Vite client server listen on every interface instead of 127.0.0.1;
+  - the bridge accepts client pages served from this PC's network addresses and host name, on top of localhost. Before, a page opened from another PC was refused at the WebSocket upgrade (403), and the servers could not be reached from other PCs at all;
+  - the bridge replaces the example token with a random one on the first LAN start and saves it to the config;
+  - the bridge and the launcher print the address other PCs open;
+  - a page opened from another PC points its bridge field at the PC that served it.
+- **Several players:** each WebSocket already had its own TCP connection; the bridge now logs where each player connects from and how many are active.
+- **Checked:** unit tests for the LAN origin list, for a LAN-mode bridge serving three players at once, and for refusing a LAN page outside LAN mode. Live: one player in the game at localhost while a second connection through 192.168.1.234, with that address as its page origin, reached the server (status showed the first player online); a page origin from another address was refused. Not checked from a second physical PC.
+
 ## Pass 21: item icons from the game's item models (2026-12-04)
 
 - **Item icons are drawn the way the game draws them** (`apps/client/src/itemModels.ts`, live):

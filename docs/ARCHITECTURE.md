@@ -15,7 +15,7 @@ All protocol data, block tables and entity models live in the repository. Mojang
 | `packages/protocol` | VarInt/VarLong, buffers, framing, zlib compression, network NBT, text, packet IDs (`ids.ts`), connection state machine (handshake → login → configuration → play, transfers, keep-alive, registry data, tags), chunk decoding, slot/component decoding, static registries (`data/registries.ts`: data component types, items). |
 | `packages/engine` | Block registry and shape classification (`blocks/`), **block-state table** (`data/blockDefs.ts`), tag check (`data/tagCheck.ts`), chunk store, mesher (greedy, AO, culling), physics/collision, raycast, movement prediction, WebGL2 renderer with texture arrays, input, the missing texture plus pack-texture helpers. |
 | `packages/session` | `ServerSession`: play-state logic. It applies chunks, block updates, prediction and sequence acks, inventory, health and death, respawn, dimension changes, chat and commands. |
-| `packages/bridge` | TCP⇄WebSocket byte pipe with a token, a browser-origin check and an optional target allowlist (`bridge.config.json`). |
+| `packages/bridge` | TCP⇄WebSocket byte pipe with a token, a browser-origin check and an optional target allowlist (`bridge.config.json`). Each WebSocket gets its own TCP connection, so any number of players share one bridge. With `"lan": true` it listens on all interfaces and also accepts client pages served from this PC's network addresses and host name (`defaultOrigins`); the Vite server reads the same switch. |
 | `apps/client` | Vite app: connect screen, game loop, HUD, workers (`worker.ts`: chunk decode and meshing), texture loading. |
 
 ## Self-contained data

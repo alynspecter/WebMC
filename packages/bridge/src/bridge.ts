@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage } from "node:http";
 import { connect as tcpConnect, type Socket } from "node:net";
 import { randomBytes, timingSafeEqual } from "node:crypto";
+import { hostname, networkInterfaces } from "node:os";
 import { WebSocketServer, type WebSocket, type RawData } from "ws";
 
 /**
@@ -13,18 +14,25 @@ import { WebSocketServer, type WebSocket, type RawData } from "ws";
  * Close codes: 1000 normal, 4001 bad request, 4003 forbidden, 4004 unreachable, 4008 timeout, 4010 server closed.
  */
 export interface BridgeOptions {
-  /** Interface to listen on. Default 127.0.0.1 (local only). */
+  /**
+   * Interface to listen on. Default 127.0.0.1 (this PC only). "0.0.0.0" also accepts other PCs on
+   * the local network (LAN mode); they still need the token.
+   */
   listenHost?: string;
   /** Port to listen on; 0 picks a free port. Default 8787. */
   listenPort?: number;
   /** Required token; generated if omitted. */
   token?: string;
   /**
-   * Optional "host:port" patterns the bridge may dial. Omitted or empty: any server. The bridge only
-   * listens on 127.0.0.1 and needs the token from an allowed browser origin, so it is not an open proxy.
+   * Optional "host:port" patterns the bridge may dial. Omitted or empty: any server. Every connection
+   * needs the token and an allowed browser origin, so the bridge is not an open proxy.
    */
   allowedTargets?: string[];
-  /** Allowed browser Origins. Requests without an Origin header (non-browser clients) are allowed. */
+  /**
+   * Allowed browser Origins. Requests without an Origin header (non-browser clients) are allowed.
+   * Default: the client served from this PC (localhost, and in LAN mode this PC's network addresses
+   * and name) on the dev and preview ports.
+   */
   allowedOrigins?: string[];
   connectTimeoutMs?: number;
   /** Pause reading from TCP when this many bytes are queued towards the browser. */
@@ -109,6 +117,27 @@ function globMatch(pattern: string, value: string): boolean {
   return re.test(value);
 }
 
+const CLIENT_PORTS = [5173, 4173];
+const isLoopback = (host: string) => host === "127.0.0.1" || host === "::1" || host === "localhost";
+
+/** This PC's IPv4 addresses on the local network (no loopback, no link-local). */
+export function lanAddresses(): string[] {
+  const out: string[] = [];
+  for (const list of Object.values(networkInterfaces()))
+    for (const a of list ?? []) if (a.family === "IPv4" && !a.internal && !a.address.startsWith("169.254.")) out.push(a.address);
+  return out;
+}
+
+/**
+ * Origins the client page may be served from: this PC's loopback names, plus (in LAN mode) its
+ * network addresses and host name, so other PCs that open http://<this PC>:5173 are accepted.
+ */
+export function defaultOrigins(lan: boolean, addresses: string[] = lan ? lanAddresses() : [], name: string = hostname()): string[] {
+  const hosts = ["localhost", "127.0.0.1"];
+  if (lan) hosts.push(...addresses, name.toLowerCase(), `${name.toLowerCase()}.local`);
+  return hosts.flatMap((h) => CLIENT_PORTS.map((p) => `http://${h}:${p}`));
+}
+
 function normalizeTarget(host: string, port: number): string {
   return `${host.toLowerCase()}:${port}`;
 }
@@ -116,7 +145,8 @@ function normalizeTarget(host: string, port: number): string {
 export function startBridge(opts: BridgeOptions = {}): Promise<Bridge> {
   const token = opts.token ?? randomBytes(18).toString("base64url");
   const allowedTargets = new Set((opts.allowedTargets?.length ? opts.allowedTargets : ["*"]).map((t) => t.toLowerCase()));
-  const allowedOrigins = new Set(opts.allowedOrigins ?? ["http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:4173", "http://127.0.0.1:4173"]);
+  const lan = !isLoopback(opts.listenHost ?? "127.0.0.1");
+  const allowedOrigins = new Set((opts.allowedOrigins ?? defaultOrigins(lan)).map((o) => o.toLowerCase()));
   const log = opts.log ?? ((m: string) => console.log(m));
   const highWater = opts.highWaterMark ?? 8 * 1024 * 1024;
   const connectTimeout = opts.connectTimeoutMs ?? 10000;
@@ -155,9 +185,9 @@ export function startBridge(opts: BridgeOptions = {}): Promise<Bridge> {
     server: http,
     maxPayload: 16 * 1024 * 1024,
     verifyClient: (info: { origin: string; req: IncomingMessage }, cb: (ok: boolean, code?: number, msg?: string) => void) => {
-      const origin = info.origin;
+      const origin = info.origin?.toLowerCase();
       if (origin && !allowedOrigins.has(origin)) {
-        log(`[bridge] rejected connection from origin ${origin}`);
+        log(`[bridge] rejected connection from origin ${origin} (${info.req.socket.remoteAddress}); allowed: ${[...allowedOrigins].join(", ")}`);
         cb(false, 403, "Origin not allowed");
         return;
       }
@@ -165,12 +195,13 @@ export function startBridge(opts: BridgeOptions = {}): Promise<Bridge> {
     },
   });
 
-  wss.on("connection", (ws: WebSocket) => {
+  wss.on("connection", (ws: WebSocket, req: IncomingMessage) => {
     const id = nextId++;
     active++;
     let tcp: Socket | null = null;
     let closed = false;
     const tag = `[bridge #${id}]`;
+    log(`${tag} browser connected from ${req.socket.remoteAddress?.replace(/^::ffff:/, "")} (${active} active)`);
 
     const finish = (code: number, reason: string) => {
       if (closed) return;
