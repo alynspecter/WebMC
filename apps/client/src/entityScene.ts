@@ -28,6 +28,8 @@ import {
 import type { ItemStack } from "@webcraft/protocol";
 import type { ItemData, ServerSession, TrackedEntity } from "@webcraft/session";
 import { blockItemDef, itemIconPixels, type IconSources } from "./icons";
+import { heldDisplay, iconParts, type Display } from "./itemModels";
+import { specialMeshes } from "./specialItems";
 import { RX, RY, RZ, S, T, chain, ident, type M4 } from "./mat4";
 import type { MobVariant } from "./texturePack";
 
@@ -94,7 +96,16 @@ const DISPLAY = {
   handheld: { first: { r: [0, -90, 25], t: [1.13, 3.2, 1.13], s: 0.68 }, third: { r: [0, -90, 55], t: [0, 4, 0.5], s: 0.85 } },
   generated: { first: { r: [0, -90, 25], t: [1.13, 3.2, 1.13], s: 0.68 }, third: { r: [0, 0, 0], t: [0, 3, 1], s: 0.55 } },
 } as const;
-const display = (d: { r: readonly number[]; t: readonly number[]; s: number }): M4 => chain(T(d.t[0] / 16, d.t[1] / 16, d.t[2] / 16), RX(d.r[0]), RY(d.r[1]), RZ(d.r[2]), S(d.s));
+const display = (d: { r: readonly number[]; t: readonly number[]; s: number }, mirror = false): M4 => {
+  const m = mirror ? -1 : 1;
+  return chain(T((m * d.t[0]) / 16, d.t[1] / 16, d.t[2] / 16), RX(d.r[0]), RY(m * d.r[1]), RZ(m * d.r[2]), S(d.s));
+};
+/** A model's display transform (ItemTransform.apply: translation, rotation XYZ, scale; mirrored for a left hand without its own). */
+const modelDisplay = (d: Display, mirror: boolean): M4 => {
+  const t = d.translation ?? [0, 0, 0], r = d.rotation ?? [0, 0, 0], sc = d.scale ?? [1, 1, 1];
+  const m = mirror ? -1 : 1;
+  return chain(T((m * t[0]) / 16, t[1] / 16, t[2] / 16), RX(r[0]), RY(m * r[1]), RZ(m * r[2]), S(sc[0], sc[1], sc[2]));
+};
 
 const ARMOR_MATERIAL = /^(leather|chainmail|iron|golden|diamond|netherite|copper|turtle)_(helmet|chestplate|leggings|boots)$/;
 const ARMOR_MODELS = { head: armorModel("head"), chest: armorModel("chest"), legs: armorModel("legs"), feet: armorModel("feet") };
@@ -119,6 +130,11 @@ interface ItemLook {
   vertices: Float32Array;
   texture: WebGLTexture;
   kind: "block" | "handheld" | "generated";
+  /**
+   * Items the game draws from entity models (shield, chests, banners, heads...): their meshes, one
+   * per texture, and the model whose display transforms place them in a hand.
+   */
+  special?: { parts: Array<{ vertices: Float32Array; texture: WebGLTexture; tint?: [number, number, number, number] }>; model: string };
 }
 
 /** Builds and draws the entity layer and the first-person hand. */
@@ -151,6 +167,7 @@ export class EntityScene {
     const own = s.itemName(stack) ?? "";
     const p = s.player;
     const name = animatedItemTexture(own, stack, s, holder ?? { x: p.x, z: p.z, yaw: p.yaw }, performance.now());
+    const special = this.specialLook(name, stack);
     const def = blockItemDef(name, this.registry, this.items, this.icons.pack);
     if (def) {
       // Every face with its own texture (furnace fronts, grass sides, log ends): a 6-tile atlas.
@@ -164,12 +181,42 @@ export class EntityScene {
         });
         return out;
       });
-      return { vertices: mesh, texture, kind: "block" };
+      return { vertices: mesh, texture, kind: "block", special };
     }
     const px = () => itemIconPixels(name, this.icons, this.registry, this.items);
     let v = this.extruded.get(name);
     if (!v) this.extruded.set(name, (v = extrudedItem(px())));
-    return { vertices: v, texture: this.renderer.pixelTexture(`item:${name}`, 16, 16, px), kind: HANDHELD.test(name) ? "handheld" : "generated" };
+    return { vertices: v, texture: this.renderer.pixelTexture(`item:${name}`, 16, 16, px), kind: HANDHELD.test(name) ? "handheld" : "generated", special };
+  }
+
+  /** The entity-model meshes of a "special" item (see specialItems.ts), or undefined. */
+  private specialLook(name: string, stack: ItemStack): ItemLook["special"] {
+    const sp = iconParts(name, stack)?.find((p) => p.kind === "special");
+    if (!sp || sp.kind !== "special") return undefined;
+    const meshes = specialMeshes(sp.special, sp.transform);
+    if (!meshes?.length) return undefined;
+    return {
+      model: sp.base,
+      parts: meshes.map((m) => ({
+        vertices: m.verts,
+        texture: this.renderer.entityTexture(m.tex, [150, 150, 150], loadEntityImage),
+        tint: m.tint === null ? undefined : ([((m.tint >> 16) & 255) / 255, ((m.tint >> 8) & 255) / 255, (m.tint & 255) / 255, 1] as [number, number, number, number]),
+      })),
+    };
+  }
+
+  /**
+   * Draws of an item held in a hand: `arm` places the hand (ending where the game applies the
+   * item's display transform), `view` picks the display context. Special items use their model's
+   * own transforms; the rest the fixed block / handheld / generated ones.
+   */
+  private heldDraws(it: ItemLook, arm: M4, view: "first" | "third", left: boolean): EntityDraw[] {
+    if (it.special) {
+      const hd = heldDisplay(it.special.model, view === "first" ? "firstperson" : "thirdperson", left);
+      const m = chain(arm, modelDisplay(hd?.d ?? {}, hd?.mirror ?? false));
+      return it.special.parts.map((p) => ({ vertices: p.vertices, texture: p.texture, x: 0, y: 0, z: 0, rotY: 0, matrix: m, tint: p.tint }));
+    }
+    return [{ vertices: it.vertices, texture: it.texture, x: 0, y: 0, z: 0, rotY: 0, matrix: chain(arm, display(DISPLAY[it.kind][view], left)) }];
   }
 
   private panel(w: number, h: number, depth?: number): Float32Array {
@@ -759,15 +806,18 @@ export class EntityScene {
         const tint2: [number, number, number, number] | undefined = material === "leather" ? [0.63, 0.4, 0.25, 1] : tint;
         layer(ARMOR_MODELS[part], this.renderer.entityTexture(`equipment/${dir}/${material}`, [150, 150, 150], loadEntityImage), tint2);
       }
-      // Held item in the right hand, placed with the hand and item display transforms.
-      const held = e.equipment.get(0);
-      if (held) {
+      // Held items: main hand (equipment slot 0) on the right arm, off hand (slot 1) on the left,
+      // placed like ItemInHandLayer (arm pivot, arm rotation, then the item's display transform).
+      for (const [slot, left] of [[0, false], [1, true]] as const) {
+        const held = e.equipment.get(slot);
+        if (!held) continue;
         const it = this.itemLook(s, held, { x: e.x, z: e.z, yaw: e.yaw });
         const sc = look.scale ?? 1;
-        const arm = pose.armR ?? [0, 0, 0];
+        const arm = (left ? pose.armL : pose.armR) ?? [0, 0, 0];
+        const side = left ? -1 : 1;
         const body = chain(T(x, yy, z), RY((rotY * 180) / Math.PI), S(sc), S(-1, -1, 1), T(0, -1.5, 0));
-        const hand = chain(body, T(-5 / 16, 2 / 16, 0), RZ((arm[2] * 180) / Math.PI), RY((arm[1] * 180) / Math.PI), RX((arm[0] * 180) / Math.PI), RX(-90), RY(180), T(1 / 16, 0.125, -0.625));
-        draws.push({ vertices: it.vertices, texture: it.texture, x: 0, y: 0, z: 0, rotY: 0, matrix: chain(hand, display(DISPLAY[it.kind].third)) });
+        const hand = chain(body, T((side * -5) / 16, 2 / 16, 0), RZ((arm[2] * 180) / Math.PI), RY((arm[1] * 180) / Math.PI), RX((arm[0] * 180) / Math.PI), RX(-90), RY(180), T(side / 16, 0.125, -0.625));
+        draws.push(...this.heldDraws(it, hand, "third", left));
       }
     }
     if (e.type === "iron_golem") {
@@ -905,13 +955,16 @@ export class EntityScene {
     const sw = this.swing;
     const sq = Math.sqrt(sw);
     const held = s.heldItem;
+    // Off hand (ItemInHandRenderer with the left arm): mirrored arm transform, no swing.
+    const off = s.offhandItem;
+    const offDraws: EntityDraw[] = off ? this.heldDraws(this.itemLook(s, off), T(-0.56, -0.52, -0.72), "first", true) : [];
     if (!held) {
       const own = defaultSkin(s.profileUuid ?? "00000000-0000-0000-0000-000000000000");
       const texture = this.renderer.entityTexture(own.texture, [200, 160, 130], loadEntityImage);
       const f2 = -0.3 * Math.sin(sq * Math.PI), f3 = 0.4 * Math.sin(sq * Math.PI * 2), f4 = -0.4 * Math.sin(sw * Math.PI);
       const f5 = Math.sin(sw * sw * Math.PI), f6 = Math.sin(sq * Math.PI);
       const m = chain(T(f2 + 0.64, f3 - 0.6, f4 - 0.72), RY(45), RY(f6 * 70), RZ(f5 * -20), T(-1, 3.6, 3.5), RZ(120), RX(200), RY(-135), T(5.6, 0, 0));
-      return [{ vertices: own.slim ? this.arms.slim : this.arms.wide, texture, x: 0, y: 0, z: 0, rotY: 0, matrix: m }];
+      return [{ vertices: own.slim ? this.arms.slim : this.arms.wide, texture, x: 0, y: 0, z: 0, rotY: 0, matrix: m }, ...offDraws];
     }
     const it = this.itemLook(s, held);
     if (s.usingTicks >= 0) {
@@ -924,14 +977,14 @@ export class EntityScene {
         const ms: Float32Array[] = [];
         if (f1 < 0.8) ms.push(T(0, Math.abs(Math.cos((f / 4) * Math.PI) * 0.1), 0));
         const f3 = 1 - Math.pow(f1, 27);
-        ms.push(T(f3 * 0.6, f3 * -0.5, 0), RY(f3 * 90), RX(f3 * 10), RZ(f3 * 30), T(0.56, -0.52, -0.72), display(DISPLAY[it.kind].first));
-        return [{ vertices: it.vertices, texture: it.texture, x: 0, y: 0, z: 0, rotY: 0, matrix: chain(...ms) }];
+        ms.push(T(f3 * 0.6, f3 * -0.5, 0), RY(f3 * 90), RX(f3 * 10), RZ(f3 * 30), T(0.56, -0.52, -0.72));
+        return [...this.heldDraws(it, chain(...ms), "first", false), ...offDraws];
       }
     }
     const a = -0.4 * Math.sin(sq * Math.PI), b = 0.2 * Math.sin(sq * Math.PI * 2), c = -0.2 * Math.sin(sw * Math.PI);
     const f = Math.sin(sw * sw * Math.PI), f1 = Math.sin(sq * Math.PI);
-    const m = chain(T(a, b, c), T(0.56, -0.52, -0.72), RY(45 + f * -20), RZ(f1 * -20), RX(f1 * -80), RY(-45), display(DISPLAY[it.kind].first));
-    return [{ vertices: it.vertices, texture: it.texture, x: 0, y: 0, z: 0, rotY: 0, matrix: m }];
+    const m = chain(T(a, b, c), T(0.56, -0.52, -0.72), RY(45 + f * -20), RZ(f1 * -20), RX(f1 * -80), RY(-45));
+    return [...this.heldDraws(it, m, "first", false), ...offDraws];
   }
 
   /**

@@ -1,13 +1,13 @@
 #!/usr/bin/env -S npx tsx
-import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { lanAddresses, startBridge, type BridgeOptions, type BridgeTap } from "./bridge";
 import { ensureAssets } from "./assets";
+import { folderProblems, lanProblems } from "./lanCheck";
 
 /**
  * Usage: npm run bridge [-- --config path/to/bridge.config.json] [-- --jar path/to/26.3.jar]
- * Config (all optional): { "listenPort": 8787, "token": "...", "allowedTargets": [] (empty: any server),
+ * Config (all optional): { "listenPort": 8787, "token": "..." (empty: none needed), "allowedTargets": [] (empty: any server),
  *                          "lan": true (other PCs on the local network may connect too),
  *                          "allowedOrigins": ["http://localhost:5173"],
  *                          "minecraftJar": "path/to/26.3.jar" }
@@ -23,22 +23,9 @@ if (existsSync(cfgPath)) {
   console.log(`No ${cfgPath}; using defaults`);
 }
 
-// LAN mode: listen on every interface so other PCs on the local network can connect. Anyone on the
-// network can reach the bridge then, so the well-known example token is replaced by a random one
-// (saved back to the config, where the launcher reads it).
+// LAN mode: listen on every interface so other PCs on the local network can connect.
 const lan = opts.lan === true || process.env.WEBCRAFT_LAN === "1";
-if (lan) {
-  opts.listenHost ??= "0.0.0.0";
-  if (!opts.token || opts.token === "dev-local-token") {
-    opts.token = randomBytes(12).toString("base64url");
-    if (existsSync(cfgPath)) {
-      const raw = JSON.parse(readFileSync(cfgPath, "utf8")) as Record<string, unknown>;
-      raw.token = opts.token;
-      writeFileSync(cfgPath, JSON.stringify(raw, null, 2) + "\n");
-      console.log(`LAN mode: replaced the example token with a random one in ${cfgPath}`);
-    }
-  }
-}
+if (lan) opts.listenHost ??= "0.0.0.0";
 
 // Game assets (textures, data) come from the player's own 26.3 client JAR; imported on first run.
 {
@@ -80,15 +67,35 @@ try {
 const targets = opts.allowedTargets?.length ? opts.allowedTargets : ["any server"];
 console.log(`WebCraft bridge listening on ws://127.0.0.1:${bridge.port}${lan ? " and on the local network" : ""}`);
 console.log(`Allowed targets: ${targets.join(", ")}`);
-console.log(`Token: ${bridge.token}`);
-console.log(`Open the client with: http://127.0.0.1:5173/#bridge=ws://127.0.0.1:${bridge.port}&token=${bridge.token}`);
+console.log(bridge.token ? `Token: ${bridge.token}` : "Token: none needed");
+const tokenPart = bridge.token ? `&token=${bridge.token}` : "";
+console.log("");
+console.log("=== How to connect ======================================================");
+console.log(`This PC:   http://127.0.0.1:5173/#bridge=ws://127.0.0.1:${bridge.port}${tokenPart}`);
 if (lan) {
   const ips = lanAddresses();
-  if (!ips.length) console.warn("LAN mode is on, but this PC has no local network address.");
-  for (const ip of ips) console.log(`Other PCs on your network open: http://${ip}:5173/#bridge=ws://${ip}:${bridge.port}&token=${bridge.token}`);
-  console.log("Each player connects with their own username. If other PCs cannot connect, allow Node.js through the Windows firewall for the network type this PC is on (Settings, Network: private or public).");
+  if (!ips.length) console.warn("Other PCs: none can connect, this PC has no local network address (is it on Wi-Fi or a cable?).");
+  for (const ip of ips) console.log(`Other PCs: http://${ip}:5173/#bridge=ws://${ip}:${bridge.port}${tokenPart}`);
+  console.log("           (copy the whole line into the browser on the other PC; each player picks their own username)");
+  console.log("           If the page does not load there, allow Node.js through the Windows firewall on this PC.");
+} else {
+  console.log('Other PCs: cannot connect, LAN mode is off. Set "lan": true in bridge.config.json, then restart');
+  console.log("           the bridge AND the client (npm run dev), or run start-webcraft.bat again.");
 }
+console.log("=========================================================================");
+console.log("");
 console.log("(Keep this window open while you play. The client itself runs with: npm run dev, in a second terminal.)");
+
+// Can this bridge be shared? Firewall, network address and folder permissions, with what to do.
+{
+  const problems = lan ? await lanProblems(process.cwd()) : folderProblems(process.cwd());
+  if (problems.length) {
+    console.warn("");
+    console.warn("=== Problems found ======================================================");
+    for (const p of problems) console.warn(`- ${p}`);
+    console.warn("=========================================================================");
+  } else if (lan) console.log("Checked: this PC has a network address, the firewall lets other PCs in, and the folders are writable.");
+}
 
 const stop = async () => {
   await bridge.close();

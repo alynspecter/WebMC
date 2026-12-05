@@ -12,7 +12,7 @@
     <div id="hud" hidden>
       <canvas id="portal-overlay"></canvas>
       <canvas id="fire-overlay"></canvas>
-      <div id="sleep-overlay" hidden><button id="leave-bed">Leave Bed</button></div>
+      <div id="sleep-overlay" hidden></div>
       <div id="labels"></div>
       <div id="damage-flash"></div>
       <div id="crosshair"></div>
@@ -22,7 +22,7 @@
       <div id="chat-log"></div>
       <input id="chat-input" maxlength="256" autocomplete="off" spellcheck="false" hidden />
       <pre id="debug" hidden></pre>
-      <div id="loading" hidden>Loading terrain…</div>
+      <div id="loading" hidden>Loading terrain...</div>
     </div>
 
     <div id="screen-connect" class="screen">
@@ -30,7 +30,7 @@
         <h1>WebCraft</h1>
         <p class="sub">Browser client for Java Edition 26.3 servers (protocol 777) · offline mode</p>
         <label>Bridge URL <input id="f-bridge" value="ws://127.0.0.1:8787" /></label>
-        <label>Bridge token <input id="f-token" placeholder="printed by npm run bridge" /></label>
+        <label>Bridge token <input id="f-token" placeholder="only if the bridge has one" /></label>
         <div class="row">
           <label class="grow">Server host <input id="f-host" value="localhost" /></label>
           <label class="port">Port <input id="f-port" value="25565" /></label>
@@ -56,23 +56,23 @@
     <div id="screen-creative" class="screen container" hidden><canvas id="creative-canvas"></canvas></div>
 
     <div id="screen-pause" class="screen" hidden>
-      <div class="panel">
-        <h2>Paused</h2>
-        <p class="sub">Click Resume to capture the mouse. Esc releases it.</p>
-        <button id="b-resume">Resume</button>
+      <div class="panel menu">
+        <h2>Game Menu</h2>
+        <button id="b-resume">Back to Game</button>
         <button id="b-disconnect" class="secondary">Disconnect</button>
       </div>
     </div>
 
     <div id="screen-dead" class="screen dead" hidden>
-      <div class="panel">
-        <h2>You died</h2>
+      <div class="panel menu">
+        <h2>You Died!</h2>
         <button id="b-respawn">Respawn</button>
+        <button id="b-title" class="secondary">Title Screen</button>
       </div>
     </div>
 
     <div id="screen-coc" class="screen" hidden>
-      <div class="panel wide">
+      <div class="panel menu wide">
         <h2>Server Code of Conduct</h2>
         <pre id="coc-text"></pre>
         <div class="row">
@@ -83,10 +83,10 @@
     </div>
 
     <div id="screen-disconnected" class="screen" hidden>
-      <div class="panel">
+      <div class="panel menu">
         <h2>Disconnected</h2>
         <p id="disconnect-reason" class="msg"></p>
-        <button id="b-back">Back</button>
+        <button id="b-back">Back to Server List</button>
       </div>
     </div>
 

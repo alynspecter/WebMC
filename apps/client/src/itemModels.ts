@@ -29,7 +29,7 @@ interface JsonElement {
   shade?: boolean;
   faces: Partial<Record<string, JsonFace>>;
 }
-interface Display {
+export interface Display {
   rotation?: V3;
   translation?: V3;
   scale?: V3;
@@ -160,6 +160,8 @@ interface Resolved {
   textures: Record<string, string>;
   elements: JsonElement[] | null;
   gui: Display | null;
+  /** Every display context (gui, firstperson_righthand, thirdperson_lefthand, ...), parents merged. */
+  display: Record<string, Display>;
   /** The chain ends in builtin/generated: a flat item from its layer textures. */
   generated: boolean;
   frontLight: boolean;
@@ -170,7 +172,7 @@ export function resolveModel(name: string, depth = 0): Resolved | null {
   const k = key(name);
   if (resolved.has(k)) return resolved.get(k)!;
   let out: Resolved | null = null;
-  if (k === "builtin/generated") out = { textures: {}, elements: null, gui: null, generated: true, frontLight: true };
+  if (k === "builtin/generated") out = { textures: {}, elements: null, gui: null, display: {}, generated: true, frontLight: true };
   else {
     const m = data?.models[k];
     if (m && depth < 32) {
@@ -181,6 +183,7 @@ export function resolveModel(name: string, depth = 0): Resolved | null {
         textures: { ...(parent?.textures ?? {}), ...own },
         elements: m.elements ?? parent?.elements ?? null,
         gui: m.display?.gui ?? parent?.gui ?? null,
+        display: { ...(parent?.display ?? {}), ...(m.display ?? {}) },
         generated: !m.elements && !!parent?.generated,
         frontLight: m.gui_light ? m.gui_light === "front" : (parent?.frontLight ?? false),
       };
@@ -324,6 +327,18 @@ function rotate(v: V3, r: V3): V3 {
   [x, z] = [x * Math.cos(ay) + z * Math.sin(ay), -x * Math.sin(ay) + z * Math.cos(ay)];
   [y, z] = [y * Math.cos(ax) - z * Math.sin(ax), y * Math.sin(ax) + z * Math.cos(ax)];
   return [x, y, z];
+}
+
+/**
+ * A model's display transform for holding it ("firstperson" or "thirdperson", right or left hand).
+ * As in the game, a missing left-hand transform uses the right-hand one, and a left hand always
+ * mirrors it (ItemTransform.apply negates the x translation and the y and z rotations).
+ */
+export function heldDisplay(model: string, view: "firstperson" | "thirdperson", left: boolean): { d: Display; mirror: boolean } | null {
+  const m = resolveModel(model);
+  if (!m) return null;
+  const d = (left ? m.display[`${view}_lefthand`] : undefined) ?? m.display[`${view}_righthand`] ?? {};
+  return { d, mirror: left };
 }
 
 /** The GUI transform of a model (display.gui), for callers that draw their own quads. */

@@ -55,9 +55,12 @@ export class InputManager {
     };
     on("keydown", (e) => {
       if (!this.enabled) return;
-      if (this.locked && (e.code === "Space" || e.code.startsWith("Arrow") || e.code === "Tab" || e.code === "F3" || (e.ctrlKey && e.code !== "KeyW"))) e.preventDefault();
+      // Slash and Quote open Firefox's Quick Find, which would take the focus (and the typed command).
+      if (this.locked && (e.code === "Space" || e.code.startsWith("Arrow") || e.code === "Tab" || e.code === "F3" || e.code === "Slash" || e.code === "Quote" || e.key === "/" || (e.ctrlKey && e.code !== "KeyW"))) e.preventDefault();
       if (!e.repeat) {
         this.pressed.add(e.code);
+        // "/" sits on another key in many layouts (Shift+7 in German): count it as the command key too.
+        if (e.key === "/" && e.code !== "Slash") this.pressed.add("Slash");
         const now = performance.now();
         if (now - (this.lastTap.get(e.code) ?? -1e9) < 300) this.doubleTaps.add(e.code);
         this.lastTap.set(e.code, now);

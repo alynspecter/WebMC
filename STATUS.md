@@ -17,14 +17,26 @@ Evidence levels:
 - **fixture**: works against `tools/fixture-server.ts`. This fixture uses our own encoders, so it only proves the client agrees with itself.
 - **live**: confirmed against a real server.
 
+## Pass 23: sharing checks, chunk loading, held special items, game menus (2026-12-04)
+
+- **No token needed:** the bridge checks a token only when `bridge.config.json` sets one; the example config and the launcher no longer need it, and the printed links carry one only when set. The origin check (pages from this PC or, in LAN mode, its network addresses) still applies.
+- **Startup checks** (`packages/bridge/src/lanCheck.ts`): in LAN mode the bridge reports what would stop other PCs connecting, with the fix for each: no network address; a Windows firewall profile for the current network kind (Private, Public, Domain) with no inbound allow rule, or a block rule, for this node.exe (prints the `New-NetFirewallRule` command to run as administrator); and folders the bridge cannot write. Nothing is changed automatically. This PC: no problems found.
+- **Chunks appearing late:** meshing was started by frames, at most two jobs per frame, so about 130 sections/s; a section only jumped ahead when a block in it changed. Finished jobs now send the next job at once, main-thread preparation has a time budget per 16 ms window, and a timer keeps the queue moving when no frames run. Live: the whole loaded area (2,888 meshes, 4,816 empty sections) finished in under 2 s, at 1 fps in a hidden pane.
+- **Held special items:** chests, shields, banners, heads, the conduit, decorated pots and copper golem statues are drawn in the hand (first and third person) from the same entity models as their icons, placed by the item model's `firstperson_*` / `thirdperson_*` display transforms. The off-hand item is drawn too, mirrored like the game (left-hand transforms, falling back to the right-hand ones).
+- **Bed:** the "Leave Bed" button is gone; Shift (sneak) leaves the bed, as in the game. Esc also leaves it.
+- **Menus:** the pause, death, disconnected and code-of-conduct screens use the game's titles and button labels ("Game Menu", "Back to Game", "Disconnect", "You Died!", "Respawn", "Title Screen", "Back to Server List") and the game's button sprites from the imported textures. Status lines that were not from the game moved from the chat to the browser console.
+- **Chat commands:** "/" opens the chat with "/" typed, also on keyboard layouts where "/" is on another key; the browser's quick find no longer takes "/" or "'". Up/Down recall sent messages. Commands go out as `chat_command` (checked live with /msg).
+- **Not done:** the death screen does not show the death message or score; the menus use the browser font, not the game's.
+
 ## Pass 22: several players over the local network (2026-12-04)
 
 - **LAN mode** (`"lan": true` in `bridge.config.json`, or `WEBCRAFT_LAN=1`):
   - the bridge and the Vite client server listen on every interface instead of 127.0.0.1;
   - the bridge accepts client pages served from this PC's network addresses and host name, on top of localhost. Before, a page opened from another PC was refused at the WebSocket upgrade (403), and the servers could not be reached from other PCs at all;
-  - the bridge replaces the example token with a random one on the first LAN start and saves it to the config;
+  - the token is optional (see Pass 23);
   - the bridge and the launcher print the address other PCs open;
   - a page opened from another PC points its bridge field at the PC that served it.
+- **Connection printout:** the bridge window and the client window (Vite) both print a "How to connect" block on start: the link for this PC and, in LAN mode, the link for other PCs (with the token, if one is set), or, with LAN mode off, that other PCs cannot connect and how to turn it on.
 - **Several players:** each WebSocket already had its own TCP connection; the bridge now logs where each player connects from and how many are active.
 - **Checked:** unit tests for the LAN origin list, for a LAN-mode bridge serving three players at once, and for refusing a LAN page outside LAN mode. Live: one player in the game at localhost while a second connection through 192.168.1.234, with that address as its page origin, reached the server (status showed the first player online); a page origin from another address was refused. Not checked from a second physical PC.
 

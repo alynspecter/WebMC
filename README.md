@@ -73,17 +73,17 @@ npm run bridge             # terminal 1: the local bridge (ws://127.0.0.1:8787)
 npm run dev                # terminal 2: the client, open http://127.0.0.1:5173
 ```
 
-Open the URL the bridge prints (`http://127.0.0.1:5173/#bridge=...&token=...`) to have the bridge address and token filled in.
+Open the URL the bridge prints (`http://127.0.0.1:5173/#bridge=...`) to have the bridge address filled in.
 
 ## Playing together on a local network
 
 One PC can host WebMC for every PC in the house: the others need only a browser.
 
 1. On the host PC, set `"lan": true` in `bridge.config.json`, then start WebMC as usual (`start-webcraft.bat`, or `npm run bridge` and `npm run dev`).
-2. The bridge window (and the launcher) prints an address like `http://192.168.1.20:5173/#bridge=ws://192.168.1.20:8787&token=...`. Open it in a browser on each other PC.
+2. The bridge window, the client window and the launcher print an address like `http://192.168.1.20:5173/#bridge=ws://192.168.1.20:8787`. Open it in a browser on each other PC.
 3. Every player enters their own username and connects. The bridge relays each player separately, all at the same time.
 
-In LAN mode the bridge and the client listen on the local network. Players still need the token, and the bridge accepts only pages served by the host PC. On the first LAN start, the bridge replaces the example token `dev-local-token` with a random one and saves it in `bridge.config.json`. If other PCs cannot connect, allow Node.js through the Windows firewall for the network type the host PC uses (private or public).
+In LAN mode the bridge and the client listen on the local network, and the bridge accepts only pages served by the host PC. No token is needed by default; to require one, set `"token"` in `bridge.config.json` (players then use the link with `&token=...` the bridge prints). If other PCs cannot connect, allow Node.js through the Windows firewall for the network type the host PC uses (private or public).
 
 ## Game assets (textures)
 
@@ -155,7 +155,7 @@ The code is a set of npm workspaces in TypeScript:
 | `packages/protocol` | Protocol 777 packets, chunk, NBT, item and entity-data decoding |
 | `packages/engine` | Blocks, models, meshing, lighting, physics, WebGL2 renderer, culling |
 | `packages/session` | Game state from server packets: world, entities, inventory, containers, movement |
-| `packages/bridge` | WebSocket↔TCP relay for any number of players (token, origin check, optional target allowlist, LAN mode); asset importer; skin proxy |
+| `packages/bridge` | WebSocket↔TCP relay for any number of players (optional token, origin check, optional target allowlist, LAN mode); asset importer; skin proxy |
 | `apps/client` | The browser app: input, HUD, screens, entity scene, particles |
 
 The details are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).

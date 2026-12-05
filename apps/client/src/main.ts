@@ -276,6 +276,9 @@ class Game {
   private frameMs = 0;
   private tickMs = 0;
   private chatting = false;
+  private chatHistory: string[] = [];
+  private historyPos = 0;
+  private historyDraft = "";
   container!: ContainerScreen;
   creative!: CreativeScreen;
   private dropWasDown = false;
@@ -293,7 +296,7 @@ class Game {
         a.pool.run<SectionMesh>({ type: "mesh", padded, light, tints, origin }, [padded.buffer, ...(light ? [light.buffer] : []), ...(tints ? [tints.buffer] : [])], priority),
     };
     this.meshes = new MeshManager(this.store, runner, a.renderer, a.registry.buildRenderTable(() => 0).opaque);
-    this.meshes.onError = (e) => this.hud.log(`Mesh error: ${e.message}`);
+    this.meshes.onError = (e) => console.error(`Mesh error: ${e.message}`);
   }
 
   /** Sends a report to the bridge (kept only by a bridge that records; others drop it). */
@@ -309,7 +312,7 @@ class Game {
       reconfiguring: () => this.session.onReconfigure(),
       codeOfConduct: (text, accept) => this.showCodeOfConduct(text, accept),
       disconnected: (reason, byServer) => this.onDisconnect(reason, byServer),
-      log: (level, m) => (level === "info" ? console.info(m) : this.hud.log(`[${level}] ${m}`)),
+      log: (level, m) => (level === "info" ? console.info(m) : level === "warn" ? console.warn(m) : console.error(m)),
     });
     this.session = new ServerSession(this.conn, this.store, this.a.registry, this.a.shapes, decoder, {
       chat: (text, overlay) => (overlay ? this.hud.actionBar(text) : this.hud.log(text)),
@@ -328,7 +331,7 @@ class Game {
         show(null);
       },
       dimensionCleared: () => this.meshes.reset(),
-      log: (level, m) => (level === "info" ? console.info(m) : this.hud.log(`[${level}] ${m}`)),
+      log: (level, m) => (level === "info" ? console.info(m) : level === "warn" ? console.warn(m) : console.error(m)),
     }, this.a.items);
     const backToGame = () => {
       // Back to the game: re-capture the mouse (the closing key press counts as the user gesture).
@@ -341,7 +344,7 @@ class Game {
     await this.conn.login({ host, port, username, intent, settings: { viewDistance: this.renderDistance } });
     show(null);
     $("hud").hidden = false;
-    this.hud.log(`Connected to ${host}:${port} as ${this.conn.profile?.name}`);
+    console.info(`Connected to ${host}:${port} as ${this.conn.profile?.name}`);
     this.input.requestLock();
     requestAnimationFrame((t) => this.frame(t, t));
     // Expose a read-only handle for the debug console and automated checks.
@@ -349,12 +352,12 @@ class Game {
   }
 
   private wireUi(): void {
-    $("leave-bed").onclick = () => this.session.leaveBed();
     $("b-resume").onclick = () => {
       show(null);
       this.input.requestLock();
     };
     $("b-disconnect").onclick = () => this.conn.disconnect("Disconnected");
+    $("b-title").onclick = () => this.conn.disconnect("Disconnected");
     $("b-respawn").onclick = () => {
       this.session.respawn();
       show(null);
@@ -387,9 +390,22 @@ class Game {
     chatInput.onkeydown = (e) => {
       if (e.key === "Enter") {
         const text = chatInput.value.trim();
-        if (text) this.session.chat(text);
+        if (text) {
+          // Like the game: remember sent lines (Up/Down recall them), commands included.
+          if (this.chatHistory[this.chatHistory.length - 1] !== text) this.chatHistory.push(text);
+          if (this.chatHistory.length > 100) this.chatHistory.shift();
+          this.session.chat(text);
+        }
         this.closeChat();
       } else if (e.key === "Escape") this.closeChat();
+      else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+        e.preventDefault();
+        const n = this.chatHistory.length;
+        if (this.historyPos === n) this.historyDraft = chatInput.value;
+        this.historyPos = Math.max(0, Math.min(n, this.historyPos + (e.key === "ArrowUp" ? -1 : 1)));
+        chatInput.value = this.historyPos === n ? this.historyDraft : this.chatHistory[this.historyPos];
+        chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
+      }
       e.stopPropagation();
     };
   }
@@ -415,6 +431,7 @@ class Game {
     const ci = $<HTMLInputElement>("chat-input");
     ci.hidden = false;
     ci.value = prefix;
+    this.historyPos = this.chatHistory.length;
     $("hud").classList.add("chatting");
     setTimeout(() => ci.focus(), 0);
   }
@@ -703,7 +720,11 @@ class Game {
     }
 
     $("loading").hidden = !s.loadingTerrain;
-    this.meshes.maxInFlight = s.loadingTerrain || !s.playing ? 8 : playJobs;
+    // While loading nothing else needs the main thread; while playing, preparing mesh jobs gets a
+    // few ms per frame (the workers themselves run off the main thread).
+    const loading = s.loadingTerrain || !s.playing;
+    this.meshes.maxInFlight = loading ? 8 : playJobs;
+    this.meshes.budgetMs = loading ? 24 : 4;
     this.container.update();
     this.creative.update();
     this.hud.update(s, this.a.registry, this.a.items);

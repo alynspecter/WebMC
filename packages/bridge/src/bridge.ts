@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage } from "node:http";
 import { connect as tcpConnect, type Socket } from "node:net";
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { timingSafeEqual } from "node:crypto";
 import { hostname, networkInterfaces } from "node:os";
 import { WebSocketServer, type WebSocket, type RawData } from "ws";
 
@@ -9,23 +9,23 @@ import { WebSocketServer, type WebSocket, type RawData } from "ws";
  * packets: after the control handshake every binary frame is forwarded verbatim.
  *
  * Control protocol (text frames):
- *   browser → bridge   {"op":"connect","host":"…","port":25565,"token":"…"}   (first frame, within 5 s)
+ *   browser → bridge   {"op":"connect","host":"…","port":25565,"token":"…"}   (first frame, within 5 s; token only if set)
  *   bridge → browser   {"op":"connected"} | {"op":"error","code":"…","message":"…"}
  * Close codes: 1000 normal, 4001 bad request, 4003 forbidden, 4004 unreachable, 4008 timeout, 4010 server closed.
  */
 export interface BridgeOptions {
   /**
    * Interface to listen on. Default 127.0.0.1 (this PC only). "0.0.0.0" also accepts other PCs on
-   * the local network (LAN mode); they still need the token.
+   * the local network (LAN mode); they still need the token, when one is set.
    */
   listenHost?: string;
   /** Port to listen on; 0 picks a free port. Default 8787. */
   listenPort?: number;
-  /** Required token; generated if omitted. */
+  /** Token every browser must send. Omitted or empty: no token is needed. */
   token?: string;
   /**
    * Optional "host:port" patterns the bridge may dial. Omitted or empty: any server. Every connection
-   * needs the token and an allowed browser origin, so the bridge is not an open proxy.
+   * needs an allowed browser origin (and the token, when one is set).
    */
   allowedTargets?: string[];
   /**
@@ -47,6 +47,7 @@ export type BridgeTap = (conn: number, dir: "serverbound" | "clientbound" | "clo
 
 export interface Bridge {
   readonly port: number;
+  /** The token browsers must send ("" when none is needed). */
   readonly token: string;
   readonly connections: number;
   close(): Promise<void>;
@@ -143,7 +144,7 @@ function normalizeTarget(host: string, port: number): string {
 }
 
 export function startBridge(opts: BridgeOptions = {}): Promise<Bridge> {
-  const token = opts.token ?? randomBytes(18).toString("base64url");
+  const token = opts.token ?? "";
   const allowedTargets = new Set((opts.allowedTargets?.length ? opts.allowedTargets : ["*"]).map((t) => t.toLowerCase()));
   const lan = !isLoopback(opts.listenHost ?? "127.0.0.1");
   const allowedOrigins = new Set((opts.allowedOrigins ?? defaultOrigins(lan)).map((o) => o.toLowerCase()));
@@ -231,7 +232,7 @@ export function startBridge(opts: BridgeOptions = {}): Promise<Bridge> {
       if (req.op !== "connect" || typeof req.host !== "string" || !Number.isInteger(req.port) || req.port! < 1 || req.port! > 65535) {
         return fail(CLOSE.BAD_REQUEST, "bad_request", "Expected {op:'connect', host, port, token}");
       }
-      if (typeof req.token !== "string" || !tokenMatches(req.token, token)) {
+      if (token && (typeof req.token !== "string" || !tokenMatches(req.token, token))) {
         return fail(CLOSE.FORBIDDEN, "bad_token", "Bridge token missing or wrong");
       }
       const target = normalizeTarget(req.host, req.port!);

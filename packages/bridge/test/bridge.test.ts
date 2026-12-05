@@ -67,9 +67,19 @@ describe("bridge", () => {
     expect(Buffer.concat(srv.received).equals(payload)).toBe(true);
   });
 
-  it("rejects a wrong token", async () => {
+  it("needs no token when none is set", async () => {
     const srv = await tcpServer();
     const b = await bridge([`127.0.0.1:${srv.port}`]);
+    expect(b.token).toBe("");
+    const ws = await client(b);
+    ws.send(JSON.stringify({ op: "connect", host: "127.0.0.1", port: srv.port }));
+    expect(await nextText(ws)).toEqual({ op: "connected" });
+  });
+
+  it("rejects a wrong token when one is set", async () => {
+    const srv = await tcpServer();
+    const b = await startBridge({ listenPort: 0, token: "secret", allowedTargets: [`127.0.0.1:${srv.port}`], log: () => {} });
+    cleanup.push(() => b.close());
     const ws = await client(b);
     const c = closed(ws);
     ws.send(JSON.stringify({ op: "connect", host: "127.0.0.1", port: srv.port, token: "nope" }));

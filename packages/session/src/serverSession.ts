@@ -1012,8 +1012,7 @@ export class ServerSession {
         this.conn.send("player_command", (w) => w.varInt(this.join?.entityId ?? 0).varInt(6).varInt(0));
       }
       this.lastJump = input.jump;
-      // In bed: sneaking gets up (the game's in-bed screen also has a Leave Bed button), and the
-      // player does not move.
+      // In bed: sneaking gets up, and the player does not move.
       if (this.status.sleepingAt) {
         if (input.sneak && !this.lastSneakInBed) this.leaveBed();
         this.lastSneakInBed = input.sneak;
@@ -1548,6 +1547,11 @@ export class ServerSession {
   /** The item in the selected hotbar slot, as last sent by the server. */
   get heldItem(): ItemStack | null {
     return this.inventory[HOTBAR_WINDOW_SLOT + this.status.selectedSlot];
+  }
+
+  /** The item in the off hand (inventory window slot 45). */
+  get offhandItem(): ItemStack | null {
+    return this.inventory[45] ?? null;
   }
 
   /**

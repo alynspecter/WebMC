@@ -63,10 +63,9 @@ if errorlevel 1 (
 rem Read the token from bridge.config.json (falls back to the example token).
 set "TOKEN="
 for /f "usebackq delims=" %%t in (`powershell -NoProfile -Command "try { (Get-Content -Raw 'bridge.config.json' | ConvertFrom-Json).token } catch { '' }"`) do set "TOKEN=%%t"
-if "%TOKEN%"=="" (
-  echo [error] bridge.config.json has no "token". Add one, e.g. "token": "dev-local-token".
-  goto :fail
-)
+rem No token in the config: none is needed, and the links carry none.
+set "TOKENPART="
+if not "%TOKEN%"=="" set "TOKENPART=&token=%TOKEN%"
 
 rem --- 5. Start the bridge and the client (each in its own window), unless already running --
 call :listening 8787
@@ -93,11 +92,8 @@ if errorlevel 1 (
   goto :fail
 )
 
-rem In LAN mode the bridge replaces the example token on its first start: read it again.
-for /f "usebackq delims=" %%t in (`powershell -NoProfile -Command "try { (Get-Content -Raw 'bridge.config.json' | ConvertFrom-Json).token } catch { '' }"`) do set "TOKEN=%%t"
-
 rem The URL contains "&", so it is only ever used inside quotes (never echoed bare).
-set "URL=http://127.0.0.1:5173/#bridge=ws://127.0.0.1:8787&token=%TOKEN%"
+set "URL=http://127.0.0.1:5173/#bridge=ws://127.0.0.1:8787%TOKENPART%"
 echo [open ] http://127.0.0.1:5173/ ^(bridge and token filled in^)
 if not "%WEBCRAFT_NO_BROWSER%"=="1" start "" "%URL%"
 rem LAN mode ("lan": true in bridge.config.json): show the address other PCs on the network open.
@@ -106,7 +102,7 @@ for /f "usebackq delims=" %%l in (`powershell -NoProfile -Command "try { if ((Ge
 if "%LAN%"=="yes" (
   echo.
   echo [lan  ] Other PCs on your network can play too. On each, open one of:
-  for /f "usebackq delims=" %%a in (`powershell -NoProfile -Command "Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } | ForEach-Object { $_.IPAddress }"`) do echo         "http://%%a:5173/#bridge=ws://%%a:8787&token=%TOKEN%"
+  for /f "usebackq delims=" %%a in (`powershell -NoProfile -Command "Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } | ForEach-Object { $_.IPAddress }"`) do echo         "http://%%a:5173/#bridge=ws://%%a:8787%TOKENPART%"
   echo         If they cannot connect, allow Node.js through the Windows firewall for the network type this PC uses, private or public.
 )
 echo.

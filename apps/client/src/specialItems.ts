@@ -128,13 +128,21 @@ function quat(q: number[] | undefined, v: V3): V3 {
   return [v[0] + 2 * (w * cx + dx), v[1] + 2 * (w * cy + dy), v[2] + 2 * (w * cz + dz)];
 }
 
+/** One layer of a special item: positions (blocks, centred), UVs (0..1), face shade, and its texture. */
+interface SpecialLayer {
+  tex: string;
+  tint: number | null;
+  /** ENTITY_FLOATS per vertex, 6 vertices (two triangles) per quad: x, y, z, u, v, shade. */
+  verts: Float32Array;
+}
+
 /**
- * The quads of a special item in the model space the GUI transform expects (blocks, centred):
- * model pixels / 16, then the definition's transformation (translation · left rotation · scale ·
- * right rotation), then the -0.5 the item renderer applies to every model. Null when the special
- * is not known or its models are not loaded.
+ * The geometry of a special item in the model space the display transforms expect (blocks,
+ * centred): model pixels / 16, then the definition's transformation (translation · left rotation ·
+ * scale · right rotation), then the -0.5 the item renderer applies to every model. Null when the
+ * special is not known or its models are not loaded.
  */
-export function specialQuads(special: Def, transform: Def | undefined): PaintQuad[] | null {
+function specialLayers(special: Def, transform: Def | undefined): SpecialLayer[] | null {
   if (!layers) return null;
   const parts = layersOf(special);
   if (!parts.length) return null;
@@ -148,25 +156,54 @@ export function specialQuads(special: Def, transform: Def | undefined): PaintQua
     const l = quat(t.left_rotation as number[] | undefined, [r[0] * sc[0], r[1] * sc[1], r[2] * sc[2]]);
     return [l[0] + tr[0] - 0.5, l[1] + tr[1] - 0.5, l[2] + tr[2] - 0.5];
   };
-  const out: PaintQuad[] = [];
+  const out: SpecialLayer[] = [];
   for (const { layer, tex, tint } of parts) {
     const def = layers[layer];
     if (!def) continue;
     let model = models.get(layer);
     if (!model) models.set(layer, (model = layerModel(def)));
+    // buildModel gives entity-local blocks (x and y flipped, lifted 1.5); undo that to get model pixels / 16.
+    const v = new Float32Array(buildModel(model));
+    for (let o = 0; o < v.length; o += ENTITY_FLOATS) {
+      const p = place([-v[o], 1.5 - v[o + 1], v[o + 2]]);
+      v[o] = p[0];
+      v[o + 1] = p[1];
+      v[o + 2] = p[2];
+    }
+    out.push({ tex, tint, verts: v });
+  }
+  return out;
+}
+
+/** The quads of a special item for the inventory painter (see specialLayers). */
+export function specialQuads(special: Def, transform: Def | undefined): PaintQuad[] | null {
+  const ls = specialLayers(special, transform);
+  if (!ls) return null;
+  const out: PaintQuad[] = [];
+  for (const { tex, tint, verts: v } of ls) {
     const t = textures.get(tex);
     const src: TexSource = { key: `entity/${tex}`, w: t?.w ?? 16, h: t?.h ?? 16, pixels: () => t?.px ?? null };
-    // buildModel gives entity-local blocks (x and y flipped, lifted 1.5); undo that to get model pixels / 16.
-    const v = buildModel(model);
     for (let i = 0; i < v.length; i += ENTITY_FLOATS * 6) {
       const pos: V3[] = [], uv: Array<[number, number]> = [];
       for (const c of [0, 1, 2, 5]) {
         const o = i + c * ENTITY_FLOATS;
-        pos.push(place([-v[o], 1.5 - v[o + 1], v[o + 2]]));
+        pos.push([v[o], v[o + 1], v[o + 2]]);
         uv.push([v[o + 3] * src.w, v[o + 4] * src.h]);
       }
       out.push({ pos, uv, tex: src, tint });
     }
   }
   return out;
+}
+
+const meshCache = new Map<string, Array<{ verts: Float32Array; tex: string; tint: number | null }> | null>();
+/**
+ * The meshes of a special item for the 3D renderer (held in a hand, worn, dropped): one per entity
+ * texture, vertices in the same centred item space as the other item meshes. Cached per definition.
+ */
+export function specialMeshes(special: Def, transform: Def | undefined): Array<{ verts: Float32Array; tex: string; tint: number | null }> | null {
+  if (!layers) return null;
+  const k = JSON.stringify([special, transform ?? null]);
+  if (!meshCache.has(k)) meshCache.set(k, specialLayers(special, transform)?.map(({ verts, tex, tint }) => ({ verts, tex, tint })) ?? null);
+  return meshCache.get(k)!;
 }

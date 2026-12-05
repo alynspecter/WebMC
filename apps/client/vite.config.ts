@@ -1,6 +1,6 @@
 import { defineConfig, type Plugin } from "vite";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { hostname } from "node:os";
+import { hostname, networkInterfaces } from "node:os";
 import { resolve, normalize, sep } from "node:path";
 
 /**
@@ -145,8 +145,54 @@ const host = lan ? "0.0.0.0" : "127.0.0.1";
 // IP addresses are always accepted; this PC's name is added for players who type it instead.
 const allowedHosts = lan ? [hostname().toLowerCase(), `${hostname().toLowerCase()}.local`] : [];
 
+/** This PC's IPv4 addresses on the local network (no loopback, no link-local). */
+function lanAddresses(): string[] {
+  const out: string[] = [];
+  for (const list of Object.values(networkInterfaces()))
+    for (const a of list ?? []) if (a.family === "IPv4" && !a.internal && !a.address.startsWith("169.254.")) out.push(a.address);
+  return out;
+}
+
+/** Prints, once the client is up, the addresses this PC and other PCs open (with the bridge token). */
+function connectInfoPlugin(): Plugin {
+  const print = (port: number) => {
+    let cfg: { token?: string; listenPort?: number } = {};
+    try {
+      cfg = JSON.parse(readFileSync(resolve(import.meta.dirname, "../../bridge.config.json"), "utf8"));
+    } catch {
+      /* no config: defaults */
+    }
+    const bridgePort = cfg.listenPort ?? 8787;
+    const token = cfg.token || null;
+    const link = (h: string) => `http://${h}:${port}/#bridge=ws://${h}:${bridgePort}${token ? `&token=${token}` : ""}`;
+    const lines = ["", "=== How to connect ======================================================", `This PC:   ${link("127.0.0.1")}`];
+    if (lan) {
+      const ips = lanAddresses();
+      if (!ips.length) lines.push("Other PCs: none can connect, this PC has no local network address (is it on Wi-Fi or a cable?).");
+      for (const ip of ips) lines.push(`Other PCs: ${link(ip)}`);
+      lines.push("           (copy the whole line into the browser on the other PC; each player picks their own username)");
+      lines.push("           If the page does not load there, allow Node.js through the Windows firewall on this PC.");
+    } else {
+      lines.push('Other PCs: cannot connect, LAN mode is off. Set "lan": true in bridge.config.json, then restart', "           the bridge AND this client, or run start-webcraft.bat again.");
+    }
+    lines.push("=========================================================================", "");
+    console.log(lines.join("\n"));
+  };
+  type Listening = { once(e: "listening", f: () => void): unknown; address(): ReturnType<import("node:net").Server["address"]> };
+  const hook = (server: { httpServer: Listening | null }, fallback: number) =>
+    server.httpServer?.once("listening", () => {
+      const addr = server.httpServer?.address();
+      print(typeof addr === "object" && addr ? addr.port : fallback);
+    });
+  return {
+    name: "webcraft-connect-info",
+    configureServer: (s) => void hook(s, 5173),
+    configurePreviewServer: (s) => void hook(s, 4173),
+  };
+}
+
 export default defineConfig({
-  plugins: [texturesPlugin()],
+  plugins: [texturesPlugin(), connectInfoPlugin()],
   server: { port: 5173, strictPort: true, host, allowedHosts },
   preview: { port: 4173, strictPort: true, host, allowedHosts },
   worker: { format: "es" },

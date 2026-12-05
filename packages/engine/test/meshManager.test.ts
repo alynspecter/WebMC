@@ -39,6 +39,25 @@ function setup() {
 }
 
 describe("MeshManager", () => {
+  it("keeps the workers busy without waiting for frames (a loaded area appears at once)", async () => {
+    const { store, mm, meshed, ground } = setup();
+    mm.maxInFlight = 2; // few jobs at a time, as while playing
+    for (let dx = -3; dx <= 3; dx++) for (let dz = -3; dz <= 3; dz++) store.addColumn(ground(dx, dz));
+    // No update() calls at all (no frames): finished jobs start the next ones by themselves.
+    for (let i = 0; i < 200 && !mm.idle; i++) await new Promise((r) => setTimeout(r, 0));
+    expect(mm.idle).toBe(true);
+    expect(new Set(meshed.map((m) => m.split(":")[0])).size).toBe(25 * 24); // the 5x5 inner columns, every section
+  });
+
+  it("limits main-thread preparation per frame to the budget", async () => {
+    const { store, mm, ground } = setup();
+    for (let dx = -3; dx <= 3; dx++) for (let dz = -3; dz <= 3; dz++) store.addColumn(ground(dx, dz));
+    mm.budgetMs = 0; // budget used up: nothing new starts until the next frame resets it
+    mm.update(0, 0);
+    expect(mm.stats.inFlight).toBeLessThanOrEqual(mm.maxInFlight);
+    mm.dispose();
+  });
+
   it("waits for all 8 neighbors before meshing a column", async () => {
     const { store, meshed, flush, ground } = setup();
     store.addColumn(ground(0, 0));

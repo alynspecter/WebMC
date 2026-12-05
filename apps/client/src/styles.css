@@ -46,3 +46,16 @@ button:disabled { opacity: .5; cursor: default; }
 #effects-list .effect { display: flex; align-items: center; gap: 6px; padding: 4px 8px 4px 4px; background: rgba(40,40,40,.85); border: 2px solid #555; color: #fff; font: 14px monospace; min-width: 150px; }
 #effects-list .effect img { width: 24px; height: 24px; image-rendering: pixelated; }
 #effects-list .effect small { display: block; color: #7e7e7e; }
+
+/* In-game screens (Game Menu, death, disconnected, code of conduct) drawn like the game's: no panel,
+   a white shadowed title, and its stone buttons (gui/sprites/widget/button*.png, 200x20 nine-slice
+   with a 3 px border, shown at 2x). */
+.panel.menu { background: none; border: 0; align-items: center; gap: 8px; width: 400px; }
+.panel.menu.wide { width: min(680px, 94vw); }
+.panel.menu h2 { color: #fff; font-weight: normal; font-size: 22px; text-shadow: 2px 2px 0 #3f3f3f; margin-bottom: 24px; }
+.panel.menu .msg, .panel.menu pre { color: #fff; text-shadow: 2px 2px 0 #3f3f3f; text-align: center; }
+.panel.menu .row { width: 100%; }
+.panel.menu button { width: 400px; flex: none; height: 40px; padding: 0 8px; border-radius: 0; border: 6px solid transparent; border-image: url("/textures/gui/sprites/widget/button.png") 3 fill / 6px stretch; image-rendering: pixelated; background: none; color: #e0e0e0; font-weight: normal; text-shadow: 2px 2px 0 #3f3f3f; }
+.panel.menu button:hover, .panel.menu button:focus-visible { border-image-source: url("/textures/gui/sprites/widget/button_highlighted.png"); color: #ffffa0; outline: none; }
+.panel.menu .row button { width: auto; flex: 1; }
+.screen.dead { background: linear-gradient(rgba(80, 0, 0, .38), rgba(160, 32, 32, .63)); }

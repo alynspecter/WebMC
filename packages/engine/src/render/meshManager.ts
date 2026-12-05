@@ -42,6 +42,10 @@ export interface MeshManagerStats {
  * - A column is meshed once it and its 8 neighbors are present (so culling/AO at borders is right).
  * - A block change re-meshes only the sections touching that block (1..8), never whole columns.
  * - At most one job per section is in flight; changes during a job re-queue it afterwards.
+ * - Workers are kept busy: a finished job starts the next one at once instead of waiting for the
+ *   next frame (frames only allowed a few jobs each, so a freshly loaded area took about a minute
+ *   to appear, and a section showed up early only if a block change pushed it to the front).
+ *   Preparing jobs (the padded copies) runs on the main thread and is limited to `budgetMs` per frame.
  */
 export class MeshManager {
   private readonly meshed = new Set<number>();
@@ -54,6 +58,16 @@ export class MeshManager {
   private skipped = 0;
   private lastMeshMs = 0;
   maxInFlight = 8;
+  /**
+   * Main-thread time (ms) spent preparing jobs per frame (or per 16 ms when no frames run, as in a
+   * background tab); the rest waits.
+   */
+  budgetMs = 8;
+  private spent = 0;
+  private windowStart = 0;
+  private viewerX = 0;
+  private viewerZ = 0;
+  private kick: ReturnType<typeof setTimeout> | null = null;
   private disposeListener: () => void;
   /** Called when a job fails (worker error); for the debug console. */
   onError: ((e: Error) => void) | null = null;
@@ -77,7 +91,11 @@ export class MeshManager {
 
   dispose(): void {
     this.disposeListener();
+    this.disposed = true;
+    if (this.kick) clearTimeout(this.kick);
+    this.pending.clear();
   }
+  private disposed = false;
 
   private neighborsLoaded(cx: number, cz: number): boolean {
     for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) if (!this.store.hasColumn(cx + dx, cz + dz)) return false;
@@ -129,6 +147,11 @@ export class MeshManager {
       this.pending.set(k, { cx, sy, cz, priority });
       this.order = null;
     }
+    // Nothing running (e.g. frames paused in a background tab): start the work without waiting for one.
+    if (!this.inFlight.size && !this.kick) this.kick = setTimeout(() => {
+      this.kick = null;
+      this.dispatch();
+    }, 0);
   }
 
   /** Pending keys sorted for dispatch; rebuilt only when the queue grows or the viewer changes chunk. */
@@ -136,10 +159,30 @@ export class MeshManager {
   private orderPos = 0;
   private orderChunk = "";
 
-  /** Dispatch queued work; call once per frame. Nearer sections first within a priority class. */
+  /** Call once per frame: starts queued work, nearer sections first within a priority class. */
   update(viewerX: number, viewerZ: number): void {
-    if (!this.pending.size || this.inFlight.size >= this.maxInFlight) return;
-    const pcx = chunkCoord(viewerX), pcz = chunkCoord(viewerZ);
+    this.viewerX = viewerX;
+    this.viewerZ = viewerZ;
+    this.spent = 0;
+    this.windowStart = performance.now();
+    this.dispatch();
+  }
+
+  private dispatch(): void {
+    const now = performance.now();
+    if (now - this.windowStart > 16) {
+      this.spent = 0;
+      this.windowStart = now;
+    }
+    if (this.disposed || !this.pending.size || this.inFlight.size >= this.maxInFlight || this.spent >= this.budgetMs) {
+      // Budget used up and no job left to start the next one: try again when the window ends.
+      if (!this.disposed && this.pending.size && !this.inFlight.size && !this.kick) this.kick = setTimeout(() => {
+        this.kick = null;
+        this.dispatch();
+      }, 16);
+      return;
+    }
+    const pcx = chunkCoord(this.viewerX), pcz = chunkCoord(this.viewerZ);
     // Sorting thousands of queued sections every frame cost several ms while chunks streamed in.
     const chunk = `${pcx},${pcz}`;
     if (!this.order || chunk !== this.orderChunk) {
@@ -152,7 +195,7 @@ export class MeshManager {
     }
     const order = this.order;
     while (this.orderPos < order.length) {
-      if (this.inFlight.size >= this.maxInFlight) break;
+      if (this.inFlight.size >= this.maxInFlight || this.spent >= this.budgetMs) break;
       const k = order[this.orderPos];
       const p = this.pending.get(k);
       // Already dispatched, or re-queued while its job runs: try again on the next rebuild.
@@ -170,11 +213,13 @@ export class MeshManager {
         this.sink.setSection(p.cx, p.sy, p.cz, null, !sec || sec.isEmpty ? VIS_ALL : VIS_NONE);
         continue;
       }
+      const tPrep = performance.now();
       const padded = buildPaddedSection(this.store, p.cx, p.sy, p.cz);
       const light = buildPaddedLight(this.store, p.cx, p.sy, p.cz);
       const tints = buildPaddedTints(this.store, p.cx, p.sy, p.cz, this.store.biomeTable);
       this.inFlight.add(k);
       const t0 = performance.now();
+      this.spent += t0 - tPrep;
       this.runner
         .mesh(padded, p.priority, light, tints, [p.cx * 16, MIN_Y + p.sy * 16, p.cz * 16])
         .then((mesh) => {
@@ -190,7 +235,11 @@ export class MeshManager {
           this.failures.set(k, tries);
           if (tries <= 3 && this.meshed.has(columnKey(p.cx, p.cz))) this.queue(p.cx, p.sy, p.cz, p.priority);
         })
-        .finally(() => this.inFlight.delete(k));
+        .finally(() => {
+          this.inFlight.delete(k);
+          // Keep the workers busy: start the next job now rather than on the next frame.
+          this.dispatch();
+        });
     }
     if (this.orderPos >= order.length && this.pending.size) this.order = null;
   }
@@ -206,6 +255,7 @@ export class MeshManager {
   /** Clear everything (dimension change / reconfiguration). */
   reset(): void {
     this.meshed.clear();
+    this.order = null;
     this.pending.clear();
     this.failures.clear();
   }

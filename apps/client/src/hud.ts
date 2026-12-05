@@ -161,7 +161,7 @@ export class Hud {
     g.globalAlpha = 1;
   }
 
-  /** In bed: the screen fades towards dark blue over 100 ticks (Gui.renderSleepOverlay), with a Leave Bed button. */
+  /** In bed: the screen fades towards dark blue over 100 ticks (Gui.renderSleepOverlay). Sneak or Esc gets up. */
   sleep(ticks: number): void {
     const el = $("sleep-overlay");
     el.hidden = ticks <= 0;

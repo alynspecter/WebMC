@@ -15,7 +15,7 @@ All protocol data, block tables and entity models live in the repository. Mojang
 | `packages/protocol` | VarInt/VarLong, buffers, framing, zlib compression, network NBT, text, packet IDs (`ids.ts`), connection state machine (handshake → login → configuration → play, transfers, keep-alive, registry data, tags), chunk decoding, slot/component decoding, static registries (`data/registries.ts`: data component types, items). |
 | `packages/engine` | Block registry and shape classification (`blocks/`), **block-state table** (`data/blockDefs.ts`), tag check (`data/tagCheck.ts`), chunk store, mesher (greedy, AO, culling), physics/collision, raycast, movement prediction, WebGL2 renderer with texture arrays, input, the missing texture plus pack-texture helpers. |
 | `packages/session` | `ServerSession`: play-state logic. It applies chunks, block updates, prediction and sequence acks, inventory, health and death, respawn, dimension changes, chat and commands. |
-| `packages/bridge` | TCP⇄WebSocket byte pipe with a token, a browser-origin check and an optional target allowlist (`bridge.config.json`). Each WebSocket gets its own TCP connection, so any number of players share one bridge. With `"lan": true` it listens on all interfaces and also accepts client pages served from this PC's network addresses and host name (`defaultOrigins`); the Vite server reads the same switch. |
+| `packages/bridge` | TCP⇄WebSocket byte pipe with a token, a browser-origin check and an optional target allowlist (`bridge.config.json`). Each WebSocket gets its own TCP connection, so any number of players share one bridge. With `"lan": true` it listens on all interfaces and also accepts client pages served from this PC's network addresses and host name (`defaultOrigins`); the Vite server reads the same switch. The token is optional (empty: no check). On start, `lanCheck.ts` reports what would stop other PCs connecting: no network address, a Windows firewall profile with no allow rule (or a block rule) for this node.exe, or folders the bridge cannot write. It only reads settings and prints the fix. |
 | `apps/client` | Vite app: connect screen, game loop, HUD, workers (`worker.ts`: chunk decode and meshing), texture loading. |
 
 ## Self-contained data
@@ -97,6 +97,8 @@ The arena was costly on ANGLE/D3D11 with an integrated AMD GPU, measured in the 
 The main thread still builds the padded block, light and biome-tint copies for each mesh job. These read section arrays directly. The tint blend skips one-biome windows and uses a separable 5×5 sum. Each job takes about 0.1 ms; equality with the old code is unit-tested.
 
 Up to 4 workers exist. While the loading screen shows, all of them mesh. In game, only `max(cores / 3, cores - 6)` jobs run at once (Sodium's builder thread rule), so the main thread and the browser's GPU process keep a core. The mesh queue is sorted only when it grows or the player changes chunk.
+
+The queue is pumped by finished jobs, not by frames: when a worker returns a mesh the next job is sent at once, and a short timer restarts the pump when nothing is in flight. Only the main-thread preparation of each job is limited, to a time budget per 16 ms window (24 ms while loading, 4 ms in game). Before this, at most two jobs started per frame, so a large area took about a minute to appear and an edited section (which jumps the queue) showed up long before its neighbours.
 
 ## Rendering and culling
 
