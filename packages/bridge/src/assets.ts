@@ -133,6 +133,7 @@ export interface ImportResult {
 const LAYERS_FILE = join("models", "entity_layers.json");
 const BLOCKS_FILE = join("models", "blocks.json");
 const TABS_FILE = join("models", "creative_tabs.json");
+const ITEMS_FILE = join("models", "items.json");
 
 /**
  * The game's block models, bundled into one file for the client: every blockstates/*.json and
@@ -181,6 +182,28 @@ function writeEntityLayers(zip: Buffer, entries: ReturnType<typeof zipEntries>, 
   return n;
 }
 
+/**
+ * The game's item appearance, bundled into one file for the client: every items/*.json (item
+ * model definitions: which model, tints, conditions) keyed "stone", and models/item/**.json keyed
+ * "item/stone". Block models they point at are in blocks.json.
+ */
+function writeItemModels(zip: Buffer, entries: ReturnType<typeof zipEntries>, dir: string, log: (s: string) => void): number {
+  const items: Record<string, unknown> = {};
+  const models: Record<string, unknown> = {};
+  const parse = (e: ZipEntry) => JSON.parse(zipRead(zip, e).toString("utf8").replace(/^﻿/, ""));
+  for (const e of entries) {
+    if (!e.name.endsWith(".json")) continue;
+    if (e.name.startsWith("assets/minecraft/items/")) items[e.name.slice(23, -5)] = parse(e).model;
+    else if (e.name.startsWith("assets/minecraft/models/item/")) models[`item/${e.name.slice(29, -5)}`] = parse(e);
+  }
+  const out = join(dir, ITEMS_FILE);
+  mkdirSync(dirname(out), { recursive: true });
+  writeFileSync(out, JSON.stringify({ items, models }));
+  const n = Object.keys(items).length;
+  log(`Bundled ${n} item definitions and ${Object.keys(models).length} item models`);
+  return n;
+}
+
 /** Creative inventory tabs from the JAR (CreativeModeTabs). Returns the tab count; 0 if they could not be read. */
 function writeCreativeTabs(zip: Buffer, entries: ReturnType<typeof zipEntries>, dir: string, log: (s: string) => void): number {
   const classes = new Map(entries.filter((e) => e.name.endsWith(".class")).map((e) => [e.name.slice(0, -6), e]));
@@ -211,7 +234,7 @@ function blockModelsCurrent(root: string): boolean {
 
 /** True if the model files (entity layers and block models) have been imported and are current. */
 export function entityLayersPresent(root: string): boolean {
-  return existsSync(join(root, ASSETS_DIR, LAYERS_FILE)) && blockModelsCurrent(root) && existsSync(join(root, ASSETS_DIR, TABS_FILE));
+  return existsSync(join(root, ASSETS_DIR, LAYERS_FILE)) && blockModelsCurrent(root) && existsSync(join(root, ASSETS_DIR, TABS_FILE)) && existsSync(join(root, ASSETS_DIR, ITEMS_FILE));
 }
 
 /** Imports only the model files (assets imported before these existed). */
@@ -221,6 +244,13 @@ export function importEntityLayers(jarPath: string, root: string, log: (s: strin
   const dir = join(root, ASSETS_DIR);
   if (!blockModelsCurrent(root)) writeBlockModels(zip, entries, dir, log);
   if (!existsSync(join(dir, TABS_FILE))) writeCreativeTabs(zip, entries, dir, log);
+  if (!existsSync(join(dir, ITEMS_FILE))) {
+    try {
+      writeItemModels(zip, entries, dir, log);
+    } catch (e) {
+      log(`Warning: item models could not be read (${(e as Error).message})`);
+    }
+  }
   return existsSync(join(dir, LAYERS_FILE)) ? 0 : writeEntityLayers(zip, entries, dir, log);
 }
 
@@ -278,6 +308,11 @@ export function importAssets(jarPath: string, root: string, log: (s: string) => 
     log(`Warning: block models could not be read (${(e as Error).message}); using built-in block shapes.`);
   }
   writeCreativeTabs(zip, entries, tmp, log);
+  try {
+    writeItemModels(zip, entries, tmp, log);
+  } catch (e) {
+    log(`Warning: item models could not be read (${(e as Error).message})`);
+  }
   writeFileSync(join(tmp, STAMP), JSON.stringify({ jar: jarPath, version: GAME_VERSION, textures: counts.textures, data: counts.data, layers, at: new Date().toISOString() }, null, 2));
   rmSync(dest, { recursive: true, force: true });
   renameSync(tmp, dest);

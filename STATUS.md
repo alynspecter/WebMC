@@ -17,6 +17,19 @@ Evidence levels:
 - **fixture**: works against `tools/fixture-server.ts`. This fixture uses our own encoders, so it only proves the client agrees with itself.
 - **live**: confirmed against a real server.
 
+## Pass 21: item icons from the game's item models (2026-12-04)
+
+- **Item icons are drawn the way the game draws them** (`apps/client/src/itemModels.ts`, live):
+  - the import now also writes `assets/models/items.json`: the JAR's 1,658 item model definitions (`items/*.json`) and 1,309 item models (`models/item/**`);
+  - a definition is followed to its models: composites, conditions (`has_component`, `damaged`), selects (the `gui` display context; others take their fallback) and range dispatches (value 0);
+  - flat items stack their `layer0..N` textures, each tinted by its tint source (constant, dye, potion, firework, grass);
+  - 3D models are turned by their `display.gui` transform, lit like the GUI (top brightest, left lighter than right, or front-lit) and painted back to front.
+- **Fixed by this:** arrows and tipped arrows had lost their shaft (the old code drew only one layer); tipped arrows, potions, leather armour and firework stars now tint only the right layer; stairs, fences, walls, doors, pressure plates, buttons, candles, lanterns, signs and other shaped blocks show their real shapes.
+- **Special items** (`apps/client/src/specialItems.ts`, live): chests, shulker boxes, banners (flag in the dye colour), mob and player heads, the shield, the conduit, the decorated pot and copper golem statues are drawn from the same entity models the game uses (`entity_layers.json`) and their entity textures, placed by the definition's `transformation`.
+- **Texture names without `#`:** a model face may name its texture variable without the `#` (heavy_core says `"all"`). Both the icon renderer and the in-world block models now resolve it as a variable; heavy_core showed the missing texture before.
+- **Checked:** every one of the 1,631 items in the creative tabs was drawn on a contact sheet and looked over page by page; none is missing a definition, a model or a texture.
+- **Not done:** banner patterns, shield patterns and decorated pot sherds are not drawn yet (plain banners, shields and pots are); compasses, clocks and other animated item textures show their first frame.
+
 ## Pass 20: publishing cleanup (2026-12-04)
 
 - **Kept off GitHub:** the packet capture tool, the client's per-second performance reports (both could write gigabytes over long sessions) and the procedural stand-in textures. They now live in git-ignored `local/` folders and still work on a developer's machine.

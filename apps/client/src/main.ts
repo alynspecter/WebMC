@@ -32,7 +32,9 @@ import { iconSources, type IconSources } from "./icons";
 import { EntityScene, loadImage } from "./entityScene";
 import { ContainerScreen } from "./containerScreen";
 import { CreativeScreen } from "./creativeScreen";
+import { setColormaps, setItemModelData, type ItemModelData } from "./itemModels";
 import { local } from "./localAddons";
+import { loadSpecialItems } from "./specialItems";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const canvas = $<HTMLCanvasElement>("view");
@@ -93,6 +95,15 @@ async function loadAssets(): Promise<Assets> {
   playJobs = Math.max(1, Math.min(workers, Math.max(Math.floor(cores / 3), cores - 6)));
   const pool = new WorkerPool(() => new Worker(new URL("./worker.ts", import.meta.url), { type: "module" }), workers, { table });
   const items: ItemData = { componentNames: DATA_COMPONENT_TYPES, itemNames: ITEMS, blockDefaults: BLOCK_DEFAULTS };
+  // Item icons from the game's item models (assets/models/items.json) and block models.
+  const itemModels = await fetch("/models/items.json")
+    .then((r) => (r.ok ? (r.json() as Promise<{ items: ItemModelData["items"]; models: ItemModelData["models"] }>) : null))
+    .catch(() => null);
+  if (itemModels && pack) {
+    setItemModelData({ items: itemModels.items, models: { ...(jarBlocks?.models as ItemModelData["models"] | undefined), ...itemModels.models } });
+    setColormaps(pack.colormaps.grass);
+    await loadSpecialItems(itemModels.items);
+  }
   const icons = iconSources(pack);
   const scene = new EntityScene(renderer.gl, registry, items, icons, pack ? { entityTextures: pack.entityTextures, variants: pack.variants } : null);
   assets = { registry, shapes, renderer, pool, items, pack, icons, scene };

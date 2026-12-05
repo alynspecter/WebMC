@@ -191,9 +191,10 @@ export class JarModelResolver {
 
   /** Follows "#var" references to a texture name (null if unresolved or not a block texture). */
   private texture(ref: string, textures: Record<string, string>): string | null {
-    let r = ref;
+    // With or without the "#": heavy_core's faces say "all".
+    let r = !ref.startsWith("#") && ref in textures ? `#${ref}` : ref;
     for (let i = 0; i < 16 && r.startsWith("#"); i++) r = textures[r.slice(1)] ?? "";
-    return r ? textureName(r) : null;
+    return r && !r.startsWith("#") ? textureName(r) : null;
   }
 
   /** Elements of a model in the engine's format (empty if the model has no geometry). */

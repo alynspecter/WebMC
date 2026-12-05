@@ -4,6 +4,8 @@ import type { ItemStack } from "@webcraft/protocol";
 import type { ItemData } from "@webcraft/session";
 import type { LoadedPack } from "./texturePack";
 import { local } from "./localAddons";
+import { drawModel, flatPixels, guiOf, hasItemModels, iconParts, paintQuads, resolveModel, type IconPart } from "./itemModels";
+import { specialQuads } from "./specialItems";
 
 /** Where item and block pixels come from: the imported textures (pack), else the missing texture. */
 export interface IconSources {
@@ -175,10 +177,21 @@ function isoIcon(def: BlockDef, src: IconSources): HTMLCanvasElement {
   return cv;
 }
 
-/** Icon key of a stack: its texture name, "#rrggbb" for a potion's liquid colour, "+glint" when enchanted. */
+/** Parts of model-drawn icons by their key (filled by iconKey, read by iconCanvas). */
+const partsByKey = new Map<string, IconPart[]>();
+
+/**
+ * Icon key of a stack. With the game's item models imported: "m:<id>:<models and tints>" (drawn
+ * from those models); otherwise its texture name with "#rrggbb" for a potion's liquid colour.
+ * "+glint" when enchanted. An animated texture (compass, clock) is drawn as that texture.
+ */
 export function iconKey(texture: string, id: string, stack: ItemStack | null): string {
   let k = texture;
-  if (/^(potion|splash_potion|lingering_potion)$/.test(id)) k += `#${potionColor(stack).toString(16).padStart(6, "0")}`;
+  const parts = texture === id && hasItemModels() ? iconParts(id, stack) : null;
+  if (parts?.length) {
+    k = `m:${id}:${parts.map((p) => (p.kind === "model" ? `${p.model}/${p.tints.map((t) => t.toString(16)).join(",")}` : `special:${p.base}`)).join(";")}`;
+    if (!partsByKey.has(k)) partsByKey.set(k, parts);
+  } else if (/^(potion|splash_potion|lingering_potion)$/.test(id)) k += `#${potionColor(stack).toString(16).padStart(6, "0")}`;
   if (hasGlint(stack, id)) k += "+glint";
   return k;
 }
@@ -188,6 +201,14 @@ const canvasCache = new Map<string, HTMLCanvasElement>();
 export function iconCanvas(key: string, src: IconSources, reg: BlockRegistry, items: ItemData): HTMLCanvasElement {
   let cv = canvasCache.get(key);
   if (cv) return cv;
+  const glint = key.endsWith("+glint");
+  const parts = partsByKey.get(glint ? key.slice(0, -6) : key);
+  if (parts) {
+    cv = modelIcon(key.split(":")[1], parts, src, reg, items);
+    if (glint) addGlint(cv);
+    canvasCache.set(key, cv);
+    return cv;
+  }
   const m = /^([^#+]+)(?:#([0-9a-f]{6}))?(\+glint)?$/.exec(key);
   const name = m?.[1] ?? key;
   const def = blockItemDef(name, reg, items, src.pack);
@@ -198,8 +219,14 @@ export function iconCanvas(key: string, src: IconSources, reg: BlockRegistry, it
     const px = (m?.[2] ? ownItemPixels(name, src.pack, parseInt(m[2], 16)) : null) ?? itemIconPixels(name, src, reg, items);
     cv.getContext("2d")!.putImageData(new ImageData(new Uint8ClampedArray(px), 16, 16), 0, 0);
   }
-  if (m?.[3]) {
-    // Enchantment glint: a purple sheen over the item's own pixels (the game animates it; drawn still here).
+  if (m?.[3]) addGlint(cv);
+  canvasCache.set(key, cv);
+  return cv;
+}
+
+/** Enchantment glint: a purple sheen over the item's own pixels (the game animates it; drawn still here). */
+function addGlint(cv: HTMLCanvasElement): void {
+  {
     const g = cv.getContext("2d")!;
     g.globalCompositeOperation = "source-atop";
     const grad = g.createLinearGradient(0, 0, cv.width, cv.height);
@@ -210,6 +237,44 @@ export function iconCanvas(key: string, src: IconSources, reg: BlockRegistry, it
     g.fillRect(0, 0, cv.width, cv.height);
     g.globalCompositeOperation = "source-over";
   }
-  canvasCache.set(key, cv);
+}
+
+/** An icon from the game's item models (32x32: flat layers at 2x, 3D models at the GUI angle). */
+function modelIcon(id: string, parts: IconPart[], src: IconSources, reg: BlockRegistry, items: ItemData): HTMLCanvasElement {
+  const cv = document.createElement("canvas");
+  cv.width = cv.height = 32;
+  const g = cv.getContext("2d")!;
+  g.imageSmoothingEnabled = false;
+  for (const p of parts) {
+    if (p.kind === "model") {
+      const m = resolveModel(p.model);
+      if (m?.generated) {
+        const px = flatPixels(p.model, p.tints, src.pack);
+        if (px) {
+          const t = document.createElement("canvas");
+          t.width = t.height = 16;
+          t.getContext("2d")!.putImageData(new ImageData(new Uint8ClampedArray(px), 16, 16), 0, 0);
+          g.drawImage(t, 0, 0, 32, 32);
+        }
+      } else if (m?.elements) drawModel(g, p.model, p.tints, src.pack, 32);
+    } else {
+      // Drawn by the game's code (chests, banners, heads...): from the same entity models, at the base model's GUI angle.
+      const quads = specialQuads(p.special, p.transform);
+      const view = guiOf(p.base);
+      if (quads && view) {
+        paintQuads(g, quads, view.gui, view.frontLight, 32);
+        continue;
+      }
+      const def = specialBlockDef(id, reg, items);
+      if (def) g.drawImage(isoIcon(def, src), 0, 0);
+      else if (resolveModel(p.base)?.elements) drawModel(g, p.base, [], src.pack, 32);
+    }
+  }
   return cv;
+}
+
+function specialBlockDef(name: string, reg: BlockRegistry, items: ItemData): BlockDef | null {
+  const state = items.blockDefaults[name];
+  const def = state !== undefined ? reg.tryGet(state) : undefined;
+  return def && def.faceTextures[4] ? def : null;
 }

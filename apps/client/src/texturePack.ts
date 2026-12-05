@@ -12,6 +12,8 @@ export interface LoadedPack {
   blocks: Map<string, Uint8ClampedArray>;
   /** 16x16 RGBA by item id (no namespace). */
   items: Map<string, Uint8ClampedArray>;
+  /** 16x16 RGBA of textures/block/*.png by file name, untinted (item models refer to these). */
+  rawBlocks: Map<string, Uint8ClampedArray>;
   /** Biome colormaps (256x256 RGBA) from textures/colormap. */
   colormaps: { grass?: Uint8ClampedArray; foliage?: Uint8ClampedArray; dry?: Uint8ClampedArray };
   /** Animated block textures (vertical frame strips + .mcmeta): frames (16x16 RGBA, tinted like the still image) and timing. */
@@ -179,5 +181,5 @@ export async function loadTexturePack(blockTextureNames: readonly string[]): Pro
     return g.getImageData(0, 0, 256, 256).data;
   };
   const [grass, foliage, dry] = await Promise.all([colormap("grass"), colormap("foliage"), colormap("dry_foliage")]);
-  return { name: manifest.name, description: manifest.description, blocks, items, animated, colormaps: { grass, foliage, dry }, entityTextures: new Set(manifest.entity ?? []), variants: manifest.variants ?? {} };
+  return { name: manifest.name, description: manifest.description, blocks, items, rawBlocks, animated, colormaps: { grass, foliage, dry }, entityTextures: new Set(manifest.entity ?? []), variants: manifest.variants ?? {} };
 }
