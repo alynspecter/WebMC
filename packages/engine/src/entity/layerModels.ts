@@ -144,7 +144,12 @@ export function registerLayerModels(file: EntityLayersFile, entityTypes: readonl
   for (const full of entityTypes) {
     const type = full.replace(/^minecraft:/, "");
     const current = LOOKS[type];
-    if (current && current.model !== "box") continue;
+    const babyLayer = file.layers[`${type}_baby#main`];
+    if (babyLayer) MODELS[`layer:${type}_baby#main`] ??= layerModel(babyLayer);
+    if (current && current.model !== "box") {
+      if (babyLayer) current.baby = `layer:${type}_baby#main`;
+      continue;
+    }
     const boat = /^(.*?)_(chest_)?(boat|raft)$/.exec(type);
     const layerName = LAYER_OF[type] ?? (boat && boat[3] === "boat" ? `${boat[2] ? "chest_boat" : "boat"}/${boat[1]}#main` : `${type}#main`);
     const layer = file.layers[layerName];
@@ -155,11 +160,12 @@ export function registerLayerModels(file: EntityLayersFile, entityTypes: readonl
     const ext = modelExtent(model);
     const look: EntityLook = {
       model: key,
-      texture: entityTextureFor(type, entityTextures),
+      texture: current?.texture && entityTextures.has(current.texture) ? current.texture : entityTextureFor(type, entityTextures),
       color: current?.color ?? [150, 150, 150],
       width: current && current.model !== "box" ? current.width : ext.w * (scale ?? 1),
       height: current && current.model !== "box" ? current.height : ext.h * (scale ?? 1),
       scale,
+      baby: babyLayer ? `layer:${type}_baby#main` : undefined,
     };
     LOOKS[type] = look;
     added.push(type);

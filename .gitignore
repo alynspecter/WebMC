@@ -16,6 +16,11 @@ apps/client/dist/
 /tools/
 *.log
 
+# Local developer add-ons (packet capture, performance reports, stand-in textures): kept on
+# developers' machines only. The published client and bridge run without them.
+/apps/client/src/local/
+/packages/bridge/src/local/
+
 # Editor and assistant settings
 .claude/
 .vscode/

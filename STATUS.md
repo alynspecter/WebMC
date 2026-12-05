@@ -17,6 +17,81 @@ Evidence levels:
 - **fixture**: works against `tools/fixture-server.ts`. This fixture uses our own encoders, so it only proves the client agrees with itself.
 - **live**: confirmed against a real server.
 
+## Pass 20: publishing cleanup (2026-12-04)
+
+- **Kept off GitHub:** the packet capture tool, the client's per-second performance reports (both could write gigabytes over long sessions) and the procedural stand-in textures. They now live in git-ignored `local/` folders and still work on a developer's machine.
+- **What a published copy does instead:**
+  - any texture not imported from the JAR shows the game's magenta-and-black missing texture;
+  - a missing breaking stage is left blank;
+  - `captureDir` prints a notice and records nothing.
+- **Checked both ways.** Without the `local/` folders: typecheck clean, 307 tests pass, the client builds (with `creative_tabs.json`) and the bridge starts. With them: 312 tests pass, capture records again, and the client played live on the test server with all 831 item textures.
+- Earlier commits still hold the old copies of these files in the repository history.
+
+## Pass 19: creative inventory (2026-12-04)
+
+- **Creative inventory:** pressing E in creative mode opens the game's creative screen.
+  - **Tabs and order:** Building Blocks, Colored Blocks, Natural, Functional, Redstone, Tools & Utilities, Combat, Food & Drinks, Ingredients, Spawn Eggs, Search and Survival Inventory, in the game's order. The asset import reads them from `CreativeModeTabs` in the player's JAR into `assets/models/creative_tabs.json`; existing imports gain the file on the next start.
+  - **Generated stacks:** every potion, splash and lingering potion and tipped arrow; max-level enchanted books, with all levels in Search; ominous bottles I–V; rockets of flight 1–3.
+  - **Search:** filters by English name.
+  - **Survival Inventory tab:** armour, offhand and the delete slot (shift-click clears the inventory).
+  - **Controls:** left click takes one, shift-click a full stack, middle click a full stack, and right click on the list removes one. Keys 1–9 put the hovered item in the hotbar, and Q drops it. Clicking outside the window drops the cursor stack.
+  - **Server:** changes are sent with Set Creative Mode Slot, using the untrusted slot form with length-prefixed components (unit).
+- **Live (test server):**
+  - taking stacks into the hotbar, half-stack pickup, placing into the main inventory, the delete slot and E to close all work;
+  - Search for "diamond" gave 16 results;
+  - after a reconnect the server still had a 64 oak log stack, a Swiftness potion, an enchanted book and Poison tipped arrows with their components.
+- **Not done:**
+  - Saved Hotbars and Operator Utilities tabs: optional in the game, left out here;
+  - goat horn, suspicious stew and painting variants: one plain item each;
+  - the ominous banner.
+- **Existing bug seen while testing:** chest items (and the Survival Inventory tab icon) draw as plain cubes, because the item icon code does not draw the game's chest models.
+
+## Pass 18: play-test fixes (2026-12-04)
+
+Fixes from a second tester's report. "Live" means checked on the test server in this pass; "unit" means covered by a new test.
+
+- **No server address in the config:** the bridge now connects to any server when `allowedTargets` is empty or missing (the default). It still listens only on 127.0.0.1 and needs the token from an allowed browser origin. `allowedTargets` still works as an optional limit. Live: joined the test server, including its Transfer to a raw IP, with no list.
+- **Seeing through the world next to shaped blocks** (pointed dripstone, sulfur spike, amethyst clusters and buds, chorus plants and flowers, pots, hoppers, composter, ...): these fell through to "cube" and were marked opaque, so neighbours hid their faces and the blocks blocked light. A model block now counts as opaque only if its quads close all six sides. The same fix stops chorus and filled composters from drawing black, since their own cell had no light. Unit.
+- **Water drawn as flowing:** the surface used to drop at any non-opaque neighbour. Vanilla `getHeight` ignores "legacy solid" neighbours, those whose collision bounds average ≥ 0.729 or are full height, such as ice, glass, farmland and leaves. Still water beside ice and the 2x1 farm water in villages are now level. Unit, and checked live at the frozen river.
+- **Soul sand and mud:** collision is 14 px high, as on the server, with a full outline.
+- **Entity IDs:** `enderman` and `end_crystal` were swapped, so were `splash_potion` and `lingering_potion`. `cushion` (new in 26.x) was missing and `fishing_bobber` sits last. The list now comes from `EntityTypes.<clinit>` in the JAR. Unit, and live: an enderman spawned as an enderman.
+- **Entity data:** the decoder knew 13 of the 44 serializers and stopped at the first unknown one, losing every later field. It now reads all of them except particles and profiles (order from `EntityDataSerializers.<clinit>`). Field slots were checked against the JAR. In 26.3 slimes and magma cubes are ageable (size moved to slot 18), sheep wool is 18, axolotl variant 18 and horse variant 19. Unit.
+- **Mobs:**
+  - **Babies:** use the game's baby models (`<mob>_baby` layers) and `_baby` textures; other babies draw at half size.
+  - **Slimes and magma cubes:** sized by their size value, with the game's jump squish. Magma cubes, piglins, piglin brutes, zombified piglins, cats and ocelots now use the extracted models.
+  - **Variant textures:** cat, wolf (wild or tame), pig, cow, chicken, frog and zombie nautilus textures come from the server's registries. Live: cold cows loaded `cow_cold`.
+  - **Iron golem cracks:** shown by health (live: a golem at 37/100 showed `crackiness_medium`).
+  - **Saddles:** drawn from equipment slot 7 with the game's `#saddle` layer and texture, e.g. striders.
+  - **Burning mobs:** show flames.
+  - **Ender dragon:** faces its flight direction, with wing flaps following the game's `flapTime` (slower when flying fast, halved while perched).
+  - **End crystals:** spin and bob over their base and draw the healing beam to their target.
+  - **Shulkers:** turned to the face they're attached to.
+  - **Shulker bullets:** use the game's model and spark texture.
+- **Player:**
+  - **Getting out of bed:** sneak, Esc, or the Leave Bed button sends Player Command 0 (STOP_SLEEPING). You could not leave before.
+  - **In bed:** the screen fades to dark blue like the game, and the eye sits low on the bed.
+  - **First-person fire overlay** while burning.
+  - **Eating at full hunger:** the food no longer stays raised after eating.
+- **Items:**
+  - **Potions:** colours, names ("Splash Potion of Poison") and tipped arrow names come from the potion registry and effect colours read from the JAR (live).
+  - **Enchanted items:** show a glint tint in the hotbar and screens. It's static; the game's is animated.
+  - **Inventory:** lists active effects with icon, level and time left (live).
+  - **Villager trades:** a trade's use count goes up locally when its result is taken, so used-up trades show as out of stock, as the game's client does.
+- **Texture loading:** the client started about 2,100 texture downloads at once and the browser refused most of them. Only 70 of 831 item textures loaded, so most items showed generated icons. Downloads are now limited to 48 at a time, with one retry, and the manifest lists which block textures are animated, which removed about 1,700 `.mcmeta` requests that returned 404. Live: 831 of 831 items.
+- **Chunks blank until hit:** a failed or cancelled mesh job now re-queues its section, a few times at most; before, the section stayed blank until a block in it changed. The tester's exact cause isn't confirmed.
+- **Not done** from the report:
+  - spear animation and attack;
+  - locator bar;
+  - spawner mob and particles;
+  - blaze projectile visibility;
+  - composter, nautilus, end crystal explosion and other particles;
+  - dragon head and neck chain, dragon head block;
+  - sulfur cube details;
+  - rare ghost items and a nether chunk that didn't load;
+  - the snow-corner kick;
+  - the held amethyst model;
+  - armour on baby models.
+
 ## Pass 17: ice, flowing lava, portal overlay (2026-11-30)
 
 - **Water under ice showed through in dark-blue patches:** ice top faces were merged into large quads. Nearby sections sort translucent quads by their centres, and a big merged ice quad could sort behind the small water quads under it, so the water was drawn over the ice. Translucent cube faces (ice, glass, slime) are no longer merged, as in the game.

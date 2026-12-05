@@ -375,6 +375,8 @@ export interface EntityLook {
   tex?: [number, number];
   /** Second, outer model drawn translucent (slime shells). */
   outer?: { model: string; texture: string };
+  /** The game's baby model (26.x has one per mob), drawn at full scale instead of a shrunk adult. */
+  baby?: string;
 }
 
 const L = (model: string, texture: string | null, color: [number, number, number], width: number, height: number, scale?: number, outer?: EntityLook["outer"], tex?: [number, number]): EntityLook => ({ model, texture, color, width, height, scale, outer, tex });
@@ -401,9 +403,9 @@ export const LOOKS: Record<string, EntityLook> = {
   illusioner: L("illager", "illager/illusioner", [60, 60, 120], 0.6, 1.95),
   villager: L("villager", "villager/villager", [150, 110, 80], 0.6, 1.95),
   wandering_trader: L("villager", "wandering_trader/wandering_trader", [60, 80, 150], 0.6, 1.95),
-  piglin: L("zombie", "piglin/piglin", [220, 160, 140], 0.6, 1.95),
-  piglin_brute: L("zombie", "piglin/piglin_brute", [200, 150, 120], 0.6, 1.95),
-  zombified_piglin: L("zombie", "piglin/zombified_piglin", [200, 140, 120], 0.6, 1.95),
+  piglin: L("box", "piglin/piglin", [220, 160, 140], 0.6, 1.95),
+  piglin_brute: L("box", "piglin/piglin_brute", [200, 150, 120], 0.6, 1.95),
+  zombified_piglin: L("box", "piglin/zombified_piglin", [200, 140, 120], 0.6, 1.95),
   iron_golem: L("iron_golem", "iron_golem/iron_golem", [200, 200, 190], 1.4, 2.7),
   pig: L("pig", "pig/pig_temperate", [240, 160, 160], 0.9, 0.9),
   cow: L("cow", "cow/cow_temperate", [90, 60, 40], 0.9, 1.4),
@@ -412,7 +414,8 @@ export const LOOKS: Record<string, EntityLook> = {
   polar_bear: L("polar_bear", "bear/polarbear", [240, 240, 240], 1.4, 1.4),
   chicken: L("chicken", "chicken/chicken_temperate", [240, 240, 240], 0.4, 0.7),
   slime: L("slime", "slime/slime", [110, 200, 90], 1, 1, 2, { model: "slime_outer", texture: "slime/slime" }),
-  magma_cube: L("slime_outer", "slime/magmacube", [120, 30, 10], 1, 1, 2),
+  // Magma cubes and piglins use the game's models (registered from the JAR's layers; see layerModels.ts).
+  magma_cube: L("box", "slime/magmacube", [120, 30, 10], 0.52, 0.52),
   // Sulfur cube textures (128x128) use a layout not known here yet: drawn as a tinted cube.
   sulfur_cube: L("box", null, [220, 210, 60], 1, 1),
   squid: L("squid", "squid/squid", [40, 60, 110], 0.8, 0.8),
@@ -429,8 +432,8 @@ export const LOOKS: Record<string, EntityLook> = {
   donkey: L("horse", "horse/donkey", [120, 100, 80], 1.4, 1.5, 0.87),
   mule: L("horse", "horse/mule", [110, 80, 60], 1.4, 1.6, 0.92),
   wolf: L("wolf", "wolf/wolf", [200, 200, 200], 0.6, 0.85),
-  cat: L("cat", "cat/cat_tabby", [210, 140, 60], 0.6, 0.7),
-  ocelot: L("cat", "cat/ocelot", [210, 170, 60], 0.6, 0.7),
+  cat: L("box", "cat/cat_tabby", [210, 140, 60], 0.6, 0.7),
+  ocelot: L("box", "cat/ocelot", [210, 170, 60], 0.6, 0.7),
   axolotl: L("axolotl", "axolotl/axolotl_lucy", [240, 150, 180], 0.75, 0.42),
   shulker: L("shulker", "shulker/shulker", [150, 100, 150], 1, 1),
   blaze: L("blaze", "blaze/blaze", [220, 160, 40], 0.6, 1.8),

@@ -6,16 +6,16 @@ WebCraft is a browser client for Minecraft Java Edition 26.3 (protocol 777). It 
 browser (apps/client) ──WebSocket──▶ bridge (packages/bridge) ──TCP──▶ Minecraft server
 ```
 
-All protocol data, block tables and entity models live in the repository. Mojang's textures and data files do not: they are imported from the player's own copy of the game (see Game assets). Without them the client still runs, with generated textures.
+All protocol data, block tables and entity models live in the repository. Mojang's textures and data files do not: they are imported from the player's own copy of the game (see Game assets). Without them the client still runs, but every block and item shows the magenta-and-black missing texture.
 
 ## Packages
 
 | Package | Role |
 |---|---|
 | `packages/protocol` | VarInt/VarLong, buffers, framing, zlib compression, network NBT, text, packet IDs (`ids.ts`), connection state machine (handshake → login → configuration → play, transfers, keep-alive, registry data, tags), chunk decoding, slot/component decoding, static registries (`data/registries.ts`: data component types, items). |
-| `packages/engine` | Block registry and shape classification (`blocks/`), **block-state table** (`data/blockDefs.ts`), tag check (`data/tagCheck.ts`), chunk store, mesher (greedy, AO, culling), physics/collision, raycast, movement prediction, WebGL2 renderer with texture arrays, input, procedural textures plus pack-texture helpers. |
+| `packages/engine` | Block registry and shape classification (`blocks/`), **block-state table** (`data/blockDefs.ts`), tag check (`data/tagCheck.ts`), chunk store, mesher (greedy, AO, culling), physics/collision, raycast, movement prediction, WebGL2 renderer with texture arrays, input, the missing texture plus pack-texture helpers. |
 | `packages/session` | `ServerSession`: play-state logic. It applies chunks, block updates, prediction and sequence acks, inventory, health and death, respawn, dimension changes, chat and commands. |
-| `packages/bridge` | TCP⇄WebSocket byte pipe with a token and a target allowlist (`bridge.config.json`). |
+| `packages/bridge` | TCP⇄WebSocket byte pipe with a token, a browser-origin check and an optional target allowlist (`bridge.config.json`). |
 | `apps/client` | Vite app: connect screen, game loop, HUD, workers (`worker.ts`: chunk decode and meshing), texture loading. |
 
 ## Self-contained data
@@ -70,11 +70,21 @@ The client fetches that file at `/models/` and registers a model (`engine/src/en
 
 The hand-made models stay in use: they carry extra rendering logic. They match the extracted cubes, apart from a few texture-mirror flags.
 
+**Creative tabs.** The game fills its creative tabs in code too (`CreativeModeTabs`). `packages/bridge/src/creativeTabs.ts` reads them without running anything:
+- each tab's key, row, column, title key, icon and flags come from the builder chain in `bootstrap`;
+- the items come from a scan of each tab's display lambda: `Items.X` followed by `Output.accept`;
+- coloured sets, copper families (weathering and waxed states) and generated stacks are expanded or written as markers: potions, enchanted books, ominous bottles, fireworks, goat horns, stews and paintings;
+- item ids come from the `BlockItemIds` / `ItemIds` constant each `Items` field is registered with (a few field names differ from their ids, e.g. `CUT_STANDSTONE_SLAB`).
+
+It writes `assets/models/creative_tabs.json` (14 tabs, about 1,900 stacks for 26.3, every id checked against the JAR's item list). `apps/client/src/creativeScreen.ts` draws the screen with the game's `creative_inventory` textures. As in the game, the screen is client-side: taking items from a tab only changes the cursor, and every inventory change is sent as Set Creative Mode Slot (`protocol/src/slot.ts` `writeUntrustedSlot`: components are length-prefixed, unlike in server-sent slots). The server applies these without echoing them, so the session updates its copy itself.
+
 The reader is a small built-in ZIP parser (stored and deflate entries). It skips names that would escape the folder, writes to a temporary folder and swaps it in when done, and leaves a `.imported.json` stamp with the source and file counts.
 
 ## Textures
 
-`apps/client/vite.config.ts` serves `assets/textures/` at `/textures/`, along with a generated `/textures/manifest.json` that lists `block/*.png` and `item/*.png`. The build copies these files into `dist/textures/`. `apps/client/src/texturePack.ts` decodes each PNG, taking the first frame of an animated strip, into the renderer's 16×16 texture-array layers. `resolvePackBlockTexture` maps the client's texture names to file names (slabs and stairs use their base material), and applies grass and foliage tints to greyscale images. A texture that is missing or fails to decode falls back to the procedural texture of the same name.
+`apps/client/vite.config.ts` serves `assets/textures/` at `/textures/`, along with a generated `/textures/manifest.json` that lists `block/*.png` and `item/*.png`. The build copies these files into `dist/textures/`. `apps/client/src/texturePack.ts` decodes each PNG, taking the first frame of an animated strip, into the renderer's 16×16 texture-array layers. `resolvePackBlockTexture` maps the client's texture names to file names (slabs and stairs use their base material), and applies grass and foliage tints to greyscale images. A texture that is missing or fails to decode shows the missing texture (magenta and black, as in the game).
+
+**Local add-ons.** `apps/client/src/local/` and `packages/bridge/src/local/` are git-ignored folders for developer-only tools that are not published: packet capture, performance reports and stand-in textures. `apps/client/src/localAddons.ts` loads any module in the client folder (`import.meta.glob`), and the bridge loads `local/capture` only when `captureDir` is set. Without these folders the client and bridge work normally.
 
 ## Threading
 

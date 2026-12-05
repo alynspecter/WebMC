@@ -19,7 +19,10 @@ export interface BridgeOptions {
   listenPort?: number;
   /** Required token; generated if omitted. */
   token?: string;
-  /** "host:port" targets the bridge may dial. "*" allows any (not recommended). */
+  /**
+   * Optional "host:port" patterns the bridge may dial. Omitted or empty: any server. The bridge only
+   * listens on 127.0.0.1 and needs the token from an allowed browser origin, so it is not an open proxy.
+   */
   allowedTargets?: string[];
   /** Allowed browser Origins. Requests without an Origin header (non-browser clients) are allowed. */
   allowedOrigins?: string[];
@@ -112,7 +115,7 @@ function normalizeTarget(host: string, port: number): string {
 
 export function startBridge(opts: BridgeOptions = {}): Promise<Bridge> {
   const token = opts.token ?? randomBytes(18).toString("base64url");
-  const allowedTargets = new Set((opts.allowedTargets ?? ["localhost:25565", "127.0.0.1:25565"]).map((t) => t.toLowerCase()));
+  const allowedTargets = new Set((opts.allowedTargets?.length ? opts.allowedTargets : ["*"]).map((t) => t.toLowerCase()));
   const allowedOrigins = new Set(opts.allowedOrigins ?? ["http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:4173", "http://127.0.0.1:4173"]);
   const log = opts.log ?? ((m: string) => console.log(m));
   const highWater = opts.highWaterMark ?? 8 * 1024 * 1024;

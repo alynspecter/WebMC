@@ -1,4 +1,5 @@
 import { font } from "./font";
+import { potionName } from "./potions";
 import { textToPlain, type ItemStack } from "@webcraft/protocol";
 import type { ServerSession } from "@webcraft/session";
 
@@ -131,7 +132,7 @@ export function itemTooltip(stack: ItemStack, s: ServerSession): TooltipLine[] {
   if (enchanted) rarity = rarity === "common" || rarity === "uncommon" ? "rare" : "epic";
   const custom = comp.custom_name;
   const itemName = comp.item_name;
-  const name = custom ? textToPlain(custom) : itemName ? textToPlain(itemName) : englishName(id);
+  const name = custom ? textToPlain(custom) : itemName ? textToPlain(itemName) : (potionName(id, stack) ?? englishName(id));
   const lines: TooltipLine[] = [{ text: name, color: RARITY_COLOR[rarity], italic: !!custom }];
   lines.push(...enchantLines(comp.enchantments, s), ...enchantLines(comp.stored_enchantments, s));
   if (Array.isArray(comp.lore)) for (const l of comp.lore) lines.push({ text: textToPlain(l), color: "#aa00aa", italic: true });

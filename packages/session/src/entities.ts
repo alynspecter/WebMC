@@ -52,6 +52,14 @@ export interface TrackedEntity {
   walkDist: number;
   walkSpeed: number;
   pwalkSpeed: number;
+  /** Ender dragon wing flap phase (EnderDragon.flapTime) and last tick's. */
+  flap?: number;
+  pflap?: number;
+  /** Slimes and magma cubes: squish (vanilla Slime.squish / oSquish / targetSquish) and last tick's ground state. */
+  squish?: number;
+  psquish?: number;
+  targetSquish?: number;
+  wasOnGround?: boolean;
   /** Being collected (Take Item Entity): flies to the collector for 3 ticks, then disappears. */
   pickup?: { collector: number; t: number; sx: number; sy: number; sz: number; removed: boolean };
 }
@@ -219,6 +227,25 @@ export class EntityTracker {
         continue;
       }
       if (e.swingTime > 0) e.swingTime--;
+      if (e.type === "ender_dragon") {
+        // EnderDragon.aiStep: flapTime += 0.2 / (horizontal speed * 10 + 1) * 2^(vertical speed), halved while perched.
+        e.pflap = e.flap ?? 0;
+        const vx = e.x - e.px, vy = e.y - e.py, vz = e.z - e.pz;
+        let f = (0.2 / (Math.hypot(vx, vz) * 10 + 1)) * Math.pow(2, vy);
+        const phase = e.data.get(16);
+        if (typeof phase === "number" && phase >= 5 && phase <= 7) f *= 0.5;
+        e.flap = e.pflap + f;
+      }
+      if (e.type === "slime" || e.type === "magma_cube") {
+        // Slime.tick (client): squash on landing, stretch on take-off, easing back.
+        e.psquish = e.squish ?? 0;
+        let target = e.targetSquish ?? 0;
+        e.squish = e.psquish + (target - e.psquish) * 0.5;
+        if (e.onGround && e.wasOnGround === false) target = -0.5;
+        else if (!e.onGround && e.wasOnGround) target = 1;
+        e.wasOnGround = e.onGround;
+        e.targetSquish = target * 0.6;
+      }
       if (e.type === "creeper") {
         // Creeper.tick (client): swell += swell direction (data 16: -1 idle, 1 fuse), 0..30.
         e.pswell = e.swell;

@@ -41,7 +41,6 @@ browser (WebGL2 client) ──WebSocket──▶ local bridge (Node.js) ──TC
   - batched entity drawing;
   - worker meshing sized to your CPU;
   - a render-scale option.
-  - Built-in FPS telemetry helps diagnose lag.
 
 The [STATUS.md](STATUS.md) changelog records what is implemented, how each part was verified, and what is still missing.
 
@@ -60,8 +59,7 @@ The [STATUS.md](STATUS.md) changelog records what is implemented, how each part 
    - creates `bridge.config.json` from `bridge.config.example.json`;
    - **imports the textures** from `%APPDATA%\.minecraft\versions\26.3\26.3.jar` (it asks for the path if your JAR is elsewhere);
    - starts the bridge and the client, and opens the browser with everything filled in.
-3. Add your server to `"allowedTargets"` in `bridge.config.json`, e.g. `"play.example.net:25565"`, then restart the bridge. The bridge only connects to servers on this list.
-4. In the browser, enter the server address and a username, then click **Connect**.
+3. In the browser, enter the server address and a username, then click **Connect**.
 
 ## Manual start (Windows, macOS, Linux)
 
@@ -69,7 +67,7 @@ The [STATUS.md](STATUS.md) changelog records what is implemented, how each part 
 git clone https://github.com/alynspecter/WebMC.git
 cd WebMC
 npm install
-cp bridge.config.example.json bridge.config.json   # then add your server to "allowedTargets"
+cp bridge.config.example.json bridge.config.json   # optional settings
 npm run import-assets      # once: copies textures from your 26.3.jar
 npm run bridge             # terminal 1: the local bridge (ws://127.0.0.1:8787)
 npm run dev                # terminal 2: the client, open http://127.0.0.1:5173
@@ -87,6 +85,7 @@ WebMC ships no Mojang files. `npm run import-assets` reads your own `26.3.jar` a
 | `data/minecraft/` | `assets/data/` | Developer tools only |
 | `assets/minecraft/blockstates/`, `models/block/` | `assets/models/blocks.json` | Every block's shape and textures |
 | Mob model geometry (built in the game's code) | `assets/models/entity_layers.json` | Mob, boat and minecart models |
+| Creative tab contents (built in the game's code) | `assets/models/creative_tabs.json` | The creative inventory's tabs and item order |
 
 It looks for the JAR in this order:
 
@@ -128,7 +127,7 @@ These match the Java client:
 
 ## Troubleshooting
 
-- **"Target ... is not in the bridge allowlist":** add the server's `host:port` to `allowedTargets` in `bridge.config.json` and restart the bridge.
+- **"Target ... is not in the bridge allowlist":** you set `allowedTargets` in `bridge.config.json`; add the server's `host:port` there or remove the list to allow any server.
 - **Pink or speckled placeholder textures:** the assets weren't imported. Run `npm run import-assets -- --jar "path/to/26.3.jar"`.
 - **Disconnected while logging in:** the server is probably in online mode. WebMC needs offline mode, or a proxy that allows offline players.
 - **Low FPS:**
@@ -144,7 +143,7 @@ The code is a set of npm workspaces in TypeScript:
 | `packages/protocol` | Protocol 777 packets, chunk, NBT, item and entity-data decoding |
 | `packages/engine` | Blocks, models, meshing, lighting, physics, WebGL2 renderer, culling |
 | `packages/session` | Game state from server packets: world, entities, inventory, containers, movement |
-| `packages/bridge` | WebSocket↔TCP relay with a target allowlist; asset importer; skin proxy |
+| `packages/bridge` | WebSocket↔TCP relay (token, origin check, optional target allowlist); asset importer; skin proxy |
 | `apps/client` | The browser app: input, HUD, screens, entity scene, particles |
 
 The details are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
@@ -171,8 +170,6 @@ Open an issue with:
 - your browser and OS;
 - the server software and version, if you know them;
 - an F3 screenshot, for visual bugs.
-
-The bridge can record sessions for debugging (`"captureDir"` in `bridge.config.json`). Recordings grow by hundreds of MB per session and contain player names, chat and server addresses, so leave it off unless asked, and share captures privately, never in public issues.
 
 ## License
 

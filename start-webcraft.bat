@@ -26,7 +26,6 @@ if not exist "node_modules\" (
 rem --- 4. Bridge config (first run only) ----------------------------------------------------
 if not exist "bridge.config.json" (
   echo [setup] Creating bridge.config.json from bridge.config.example.json
-  echo         Add your servers to "allowedTargets" in that file.
   copy /y "bridge.config.example.json" "bridge.config.json" >nul
 )
 
@@ -38,7 +37,7 @@ if errorlevel 2 goto :ask_jar
 if errorlevel 1 (
   echo [setup] Importing textures and data from your Minecraft 26.3 JAR...
   call npm run --silent import-assets
-  if errorlevel 1 echo [warn ] Import failed; the client will use generated textures. Run: npm run import-assets
+  if errorlevel 1 echo [warn ] Import failed; blocks and items will show the missing texture. Run: npm run import-assets
 )
 goto :assets_done
 
@@ -48,7 +47,7 @@ echo [setup] WebCraft needs the textures from your own Minecraft 26.3 game files
 echo         26.3.jar was not found in the default launcher folder:
 echo         %APPDATA%\.minecraft\versions\26.3\26.3.jar
 echo         Run 26.3 once with the official launcher, or paste the full path to a 26.3.jar
-echo         (press Enter to skip and play with generated textures).
+echo         (press Enter to skip; blocks and items then show the missing texture).
 set "JAR="
 set /p "JAR=Path to 26.3.jar: "
 if not defined JAR goto :assets_done

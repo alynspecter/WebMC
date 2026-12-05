@@ -472,7 +472,8 @@ function emitLiquid(buf: QuadBuffer, padded: Uint16Array, t: RenderTable, id: nu
   const height = (dx: number, dz: number): number => {
     const n = at(dx, 0, dz);
     if (same(n)) return same(at(dx, 1, dz)) ? 1 : (UNITS - t.liquidDrop[fluidOf(n)]) / UNITS;
-    return isOpaque(n) ? -1 : 0;
+    // "Solid" here is the game's collision-based flag (ice, glass, farmland, leaves count), not opacity.
+    return n === UNLOADED_BLOCK || isOpaque(n) || t.legacySolid[n] ? -1 : 0;
   };
   const own = height(0, 0);
   const corner = (dx: number, dz: number): number => {

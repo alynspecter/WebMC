@@ -33,9 +33,16 @@ button:disabled { opacity: .5; cursor: default; }
 #labels { position: absolute; inset: 0; overflow: hidden; }
 #labels > div { position: absolute; transform: translate(-50%, -100%); background: rgba(0,0,0,.35); color: #fff; padding: 0 4px; font-size: 14px; white-space: nowrap; }
 .screen.container { background: rgba(16,16,16,.6); }
-#container-canvas { image-rendering: pixelated; cursor: default; }
+#container-canvas, #creative-canvas { image-rendering: pixelated; cursor: default; }
 #damage-flash { position: absolute; inset: 0; pointer-events: none; opacity: 0; box-shadow: inset 0 0 120px 40px rgba(200,0,0,.55); }
 #damage-flash.on { animation: dmg .45s ease-out; }
 @keyframes dmg { from { opacity: 1; } to { opacity: 0; } }
 #view { image-rendering: pixelated; }
 #portal-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; image-rendering: pixelated; }
+#fire-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; image-rendering: pixelated; }
+#sleep-overlay { position: absolute; inset: 0; pointer-events: none; }
+#sleep-overlay button { position: absolute; left: 50%; bottom: 25%; transform: translateX(-50%); pointer-events: auto; padding: 8px 32px; font: inherit; }
+#effects-list { display: flex; flex-direction: column; gap: 4px; margin-left: 6px; align-self: center; }
+#effects-list .effect { display: flex; align-items: center; gap: 6px; padding: 4px 8px 4px 4px; background: rgba(40,40,40,.85); border: 2px solid #555; color: #fff; font: 14px monospace; min-width: 150px; }
+#effects-list .effect img { width: 24px; height: 24px; image-rendering: pixelated; }
+#effects-list .effect small { display: block; color: #7e7e7e; }

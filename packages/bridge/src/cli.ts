@@ -1,17 +1,14 @@
 #!/usr/bin/env -S npx tsx
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { startBridge, type BridgeOptions } from "./bridge";
-import { captureTap } from "./capture";
+import { startBridge, type BridgeOptions, type BridgeTap } from "./bridge";
 import { ensureAssets } from "./assets";
 
 /**
  * Usage: npm run bridge [-- --config path/to/bridge.config.json] [-- --jar path/to/26.3.jar]
- * Config (all optional): { "listenPort": 8787, "token": "...", "allowedTargets": ["localhost:25565"],
+ * Config (all optional): { "listenPort": 8787, "token": "...", "allowedTargets": [] (empty: any server),
  *                          "allowedOrigins": ["http://localhost:5173"],
- *                          "captureDir": "tools/live/data/captures",
  *                          "minecraftJar": "path/to/26.3.jar" }
- * captureDir: record every relayed packet (offline-mode servers) to a new JSON-lines file per run.
  */
 const args = process.argv.slice(2);
 const cfgIdx = args.indexOf("--config");
@@ -21,7 +18,7 @@ if (existsSync(cfgPath)) {
   opts = JSON.parse(readFileSync(cfgPath, "utf8")) as BridgeOptions;
   console.log(`Loaded ${cfgPath}`);
 } else {
-  console.log(`No ${cfgPath}; using defaults (only localhost:25565 / 127.0.0.1:25565 allowed)`);
+  console.log(`No ${cfgPath}; using defaults`);
 }
 
 // Game assets (textures, data) come from the player's own 26.3 client JAR; imported on first run.
@@ -36,11 +33,18 @@ if (existsSync(cfgPath)) {
   }
 }
 
+// Local developer add-on (src/local/, git-ignored, not published): packet capture to "captureDir".
 const captureDir = (opts as { captureDir?: string }).captureDir;
 if (captureDir) {
-  const c = captureTap(resolve(captureDir));
-  opts.tap = c.tap;
-  console.log(`Capturing packets to ${c.file}`);
+  const addon = "./local/capture";
+  try {
+    const { captureTap } = (await import(addon)) as { captureTap: (dir: string) => { tap: BridgeTap; file: string } };
+    const c = captureTap(resolve(captureDir));
+    opts.tap = c.tap;
+    console.log(`Capturing packets to ${c.file}`);
+  } catch {
+    console.warn("captureDir is set but this bridge has no capture add-on; nothing is recorded.");
+  }
 }
 
 let bridge: Awaited<ReturnType<typeof startBridge>>;
@@ -54,7 +58,7 @@ try {
   } else console.error(`Bridge failed to start: ${err.message}`);
   process.exit(1);
 }
-const targets = opts.allowedTargets ?? ["localhost:25565", "127.0.0.1:25565"];
+const targets = opts.allowedTargets?.length ? opts.allowedTargets : ["any server"];
 console.log(`WebCraft bridge listening on ws://127.0.0.1:${bridge.port}`);
 console.log(`Allowed targets: ${targets.join(", ")}`);
 console.log(`Token: ${bridge.token}`);

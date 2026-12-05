@@ -131,6 +131,8 @@ export interface RenderTable {
   boxes: Uint8Array;
   /** Liquids: how far (1/16) the surface sits below the block top when no liquid is above. */
   liquidDrop: Uint8Array;
+  /** Vanilla "legacy solid" (collision bounds average side >= 0.729 or full height): liquid surfaces ignore these neighbours. */
+  legacySolid: Uint8Array;
   /** Per box: texture shift (3 signed values, 1/16 units) and 1 = rotate the top/bottom texture 90°. */
   boxShift: Int8Array;
   /**
@@ -316,6 +318,7 @@ export class BlockRegistry {
       boxes: new Uint8Array(this.defs.reduce((a, d) => a + d.boxes.length, 0) * 6),
       boxShift: new Int8Array(this.defs.reduce((a, d) => a + d.boxes.length, 0) * 4),
       liquidDrop: new Uint8Array(n),
+      legacySolid: new Uint8Array(n),
       slotStart: new Uint32Array(n + 1),
       slotOpt: new Uint32Array(slotCount + 1),
       slotWeighted: new Uint8Array(slotCount),
@@ -343,6 +346,16 @@ export class BlockRegistry {
       table.shape[d.id] = SHAPE_CODE[d.shape];
       table.layer[d.id] = LAYER_CODE[d.layer];
       table.opaque[d.id] = d.opaque ? 1 : 0;
+      if (d.collision.length) {
+        // BlockBehaviour.calculateSolid: bounds of the collision shape.
+        let x0 = 16, y0 = 99, z0 = 16, x1 = 0, y1 = -99, z1 = 0;
+        for (const b of d.collision) {
+          x0 = Math.min(x0, b[0]); y0 = Math.min(y0, b[1]); z0 = Math.min(z0, b[2]);
+          x1 = Math.max(x1, b[3]); y1 = Math.max(y1, b[4]); z1 = Math.max(z1, b[5]);
+        }
+        const sy = y1 - y0;
+        table.legacySolid[d.id] = (x1 - x0 + sy + z1 - z0) / 3 >= 16 * 0.7291666666666666 || sy >= 16 ? 1 : 0;
+      }
       for (let f = 0; f < 6; f++) {
         table.faceTexture[d.id * 6 + f] = d.faceTextures[f] ? textureLayer(d.faceTextures[f]) : 0;
         table.faceTint[d.id * 6 + f] = d.faceTextures[f] ? tintKindOf(d.faceTextures[f]) : 0;

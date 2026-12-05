@@ -43,3 +43,19 @@ describe("entity packets (live layouts)", () => {
     expect(e.items.get(0)?.item).toBe(1149);
   });
 });
+
+describe("entity registry and data serializers (26.3 JAR order)", () => {
+  it("lists enderman before end_crystal and fishing_bobber last", async () => {
+    const { ENTITY_TYPES } = await import("../src/index");
+    expect(ENTITY_TYPES.indexOf("enderman")).toBe(42);
+    expect(ENTITY_TYPES.indexOf("end_crystal")).toBe(46);
+    expect(ENTITY_TYPES.indexOf("splash_potion")).toBeLessThan(ENTITY_TYPES.indexOf("lingering_potion"));
+    expect(ENTITY_TYPES[ENTITY_TYPES.length - 1]).toBe("fishing_bobber");
+  });
+  it("reads past optional positions, UUIDs and variant holders", () => {
+    // id 7; 8: OPT_BLOCK_POS present (0,64,0); 19: OPT_LIVING_ENTITY absent; 20: CAT_VARIANT 3; 9: BOOL true; end.
+    const d = decodeEntityData(hex("07 08 0b 01 0000000000000040 13 0d 00 14 15 03 09 08 01 ff"), ctx);
+    expect(d.complete).toBe(true);
+    expect(d.entries.map((e) => [e.index, e.value])).toEqual([[8, { x: 0, y: 64, z: 0 }], [19, null], [20, 3], [9, true]]);
+  });
+});

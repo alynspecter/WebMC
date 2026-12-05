@@ -165,14 +165,25 @@ export function decodeTakeItem(r: Reader): { collected: number; collector: numbe
 }
 
 /**
- * Entity-data serializer ids observed live in 26.3: byte 0, varint 1, float 3, optional text
- * component 6, item stack 7, boolean 8, direction 12, pose 20, painting variant 34.
+ * Entity-data serializer ids (26.3): the registration order of EntityDataSerializers.<clinit> in
+ * the game JAR. The common ones were also confirmed by exact-length parsing of live captures.
  */
-/**
- * Serializer ids (26.3). Confirmed by exact-length parsing of live captures; VILLAGER_DATA (type,
- * profession, level) and the two cow variant holders (23, 24) from captured villagers and cows.
- */
-export const SER = { BYTE: 0, VARINT: 1, FLOAT: 3, OPT_COMPONENT: 6, ITEM: 7, BOOL: 8, DIRECTION: 12, VILLAGER_DATA: 18, POSE: 20, COW_VARIANT: 23, COW_SOUND: 24, PAINTING: 34 } as const;
+export const SER = {
+  BYTE: 0, VARINT: 1, VARLONG: 2, FLOAT: 3, STRING: 4, COMPONENT: 5, OPT_COMPONENT: 6, ITEM: 7, BOOL: 8,
+  ROTATIONS: 9, BLOCK_POS: 10, OPT_BLOCK_POS: 11, DIRECTION: 12, OPT_LIVING_ENTITY: 13, BLOCK_STATE: 14,
+  OPT_BLOCK_STATE: 15, PARTICLE: 16, PARTICLES: 17, VILLAGER_DATA: 18, OPT_UNSIGNED_INT: 19, POSE: 20,
+  CAT_VARIANT: 21, CAT_SOUND: 22, COW_VARIANT: 23, COW_SOUND: 24, WOLF_VARIANT: 25, WOLF_SOUND: 26, FROG_VARIANT: 27,
+  PIG_VARIANT: 28, PIG_SOUND: 29, CHICKEN_VARIANT: 30, CHICKEN_SOUND: 31, ZOMBIE_NAUTILUS_VARIANT: 32,
+  OPT_GLOBAL_POS: 33, PAINTING: 34, SNIFFER_STATE: 35, ARMADILLO_STATE: 36, COPPER_GOLEM_STATE: 37,
+  WEATHERING_COPPER_STATE: 38, VECTOR3: 39, QUATERNION: 40, RESOLVABLE_PROFILE: 41, HUMANOID_ARM: 42, DYE_COLOR: 43,
+} as const;
+/** Serializers whose value is one VarInt (ids, enums, registry holders). */
+const VARINT_SERS = new Set<number>([
+  SER.VARINT, SER.DIRECTION, SER.BLOCK_STATE, SER.OPT_BLOCK_STATE, SER.OPT_UNSIGNED_INT, SER.POSE,
+  SER.CAT_VARIANT, SER.CAT_SOUND, SER.COW_VARIANT, SER.COW_SOUND, SER.WOLF_VARIANT, SER.WOLF_SOUND, SER.FROG_VARIANT,
+  SER.PIG_VARIANT, SER.PIG_SOUND, SER.CHICKEN_VARIANT, SER.CHICKEN_SOUND, SER.ZOMBIE_NAUTILUS_VARIANT, SER.PAINTING,
+  SER.SNIFFER_STATE, SER.ARMADILLO_STATE, SER.COPPER_GOLEM_STATE, SER.WEATHERING_COPPER_STATE, SER.HUMANOID_ARM, SER.DYE_COLOR,
+]);
 /** Kept for callers that only need the item serializer. */
 export const ITEM_STACK_SERIALIZER = SER.ITEM;
 
@@ -197,13 +208,27 @@ export function decodeEntityData(r: Reader, ctx: SlotContext): { id: number; ent
     let value: unknown;
     switch (serializer) {
       case SER.BYTE: value = r.u8(); break;
-      case SER.VARINT: case SER.DIRECTION: case SER.POSE: case SER.PAINTING: case SER.COW_VARIANT: case SER.COW_SOUND: value = r.varInt(); break;
+      case SER.VARLONG: value = r.varLong(); break;
       case SER.VILLAGER_DATA: value = { type: r.varInt(), profession: r.varInt(), level: r.varInt() }; break;
       case SER.FLOAT: value = r.f32(); break;
+      case SER.STRING: value = r.string(); break;
       case SER.BOOL: value = r.bool(); break;
       case SER.ITEM: value = readSlot(r, ctx); break;
+      case SER.COMPONENT: value = readNetworkNbt(r); break;
       case SER.OPT_COMPONENT: value = r.bool() ? readNetworkNbt(r) : null; break;
-      default: return { id, entries, complete: false };
+      case SER.ROTATIONS: case SER.VECTOR3: value = [r.f32(), r.f32(), r.f32()]; break;
+      case SER.QUATERNION: value = [r.f32(), r.f32(), r.f32(), r.f32()]; break;
+      case SER.BLOCK_POS: value = r.position(); break;
+      case SER.OPT_BLOCK_POS: value = r.bool() ? r.position() : null; break;
+      case SER.OPT_LIVING_ENTITY: value = r.bool() ? r.uuid() : null; break;
+      case SER.OPT_GLOBAL_POS: value = r.bool() ? { dimension: r.identifier(), pos: r.position() } : null; break;
+      default:
+        if (VARINT_SERS.has(serializer)) {
+          value = r.varInt();
+          break;
+        }
+        // Particles and profiles have variable layouts not decoded here; later entries are lost.
+        return { id, entries, complete: false };
     }
     entries.push({ index, serializer, value });
   }

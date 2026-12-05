@@ -112,6 +112,8 @@ function classify(block: string, p: Readonly<Record<string, string>> | null): Bl
     const replaceable = /^(short_grass|tall_grass|fern|large_fern|dead_bush|seagrass|tall_seagrass|vine|glow_lichen|fire|soul_fire|short_dry_grass|tall_dry_grass|bush)$/.test(block);
     return { ...base, shape: "cross", layer: "cutout", solid: block === "scaffolding", replaceable };
   }
+  // Full-looking cubes whose collision is 2 px lower (the player sinks in), as on the server.
+  if (block === "soul_sand" || block === "mud") return { ...base, shape: "cube", collision: [[0, 0, 0, 16, 14, 16]] };
   if (TRANSLUCENT_CUBE.test(block)) return { ...base, shape: "cube", layer: "translucent", opaque: false };
   if (CUTOUT_CUBE.test(block)) return { ...base, shape: "cube", layer: "cutout", opaque: false };
   return { ...base, shape: "cube" };
@@ -158,6 +160,27 @@ function quadFaceTextures(quads: readonly BakedQuad[]): BlockTextures {
 }
 
 /**
+ * True when the model's quads close all six sides of the block (a full 16x16 face on each boundary),
+ * so the block may hide its neighbours' faces. Shaped models (pointed dripstone, amethyst buds,
+ * chorus plants, pots, ...) do not, and neighbours must keep their faces or the world shows through.
+ */
+function closesAllSides(quads: readonly BakedQuad[]): boolean {
+  const closed = [false, false, false, false, false, false];
+  for (const q of quads) {
+    if (q.cull < 0) continue;
+    const p = q.pos;
+    let lo = [99, 99, 99], hi = [-99, -99, -99];
+    for (let k = 0; k < 4; k++) for (let a = 0; a < 3; a++) {
+      lo[a] = Math.min(lo[a], p[k * 3 + a]);
+      hi[a] = Math.max(hi[a], p[k * 3 + a]);
+    }
+    const ext = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]].filter((e) => e >= 16 - 1e-4).length;
+    if (ext >= 2) closed[q.cull] = true;
+  }
+  return closed.every(Boolean);
+}
+
+/**
  * Blocks kept on the hand-written path even with game models: the grass block (its side overlay is
  * composited into one texture with a tint marker) and redstone wire (colour per power level).
  */
@@ -185,6 +208,7 @@ export function buildServerRegistry(states: BlockStateTable, jar?: JarBlockData 
         c = { ...c, textures: { west: f[0].tex, east: f[1].tex, bottom: f[2].tex, top: f[3].tex, north: f[4].tex, south: f[5].tex }, cubeVariants: m.cubeVariants };
       } else if (m) {
         c = { ...c, quads: m.quads, quadSlots: m.slots, elements: undefined, textures: quadFaceTextures(m.quads) };
+        if (c.shape === "cube" && !closesAllSides(m.quads)) c = { ...c, opaque: false, layer: c.layer === "opaque" ? "cutout" : c.layer };
       }
       const off = jar?.offsets?.[block];
       if (m && off) c = { ...c, offset: off };

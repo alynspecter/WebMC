@@ -47,6 +47,8 @@ export class MeshManager {
   private readonly meshed = new Set<number>();
   private readonly pending = new Map<number, Pending>();
   private readonly inFlight = new Set<number>();
+  /** Failed mesh jobs per section (retried a few times). */
+  private readonly failures = new Map<number, number>();
   private readonly isOpaque: (id: number) => boolean;
   private jobsDone = 0;
   private skipped = 0;
@@ -182,6 +184,11 @@ export class MeshManager {
         })
         .catch((e: Error) => {
           if (e.message !== "cancelled") this.onError?.(e);
+          // A lost job would leave the section blank until something in it changed: try again
+          // (a few times for real errors, so a section that always fails cannot loop forever).
+          const tries = (this.failures.get(k) ?? 0) + (e.message === "cancelled" ? 0 : 1);
+          this.failures.set(k, tries);
+          if (tries <= 3 && this.meshed.has(columnKey(p.cx, p.cz))) this.queue(p.cx, p.sy, p.cz, p.priority);
         })
         .finally(() => this.inFlight.delete(k));
     }
@@ -200,6 +207,7 @@ export class MeshManager {
   reset(): void {
     this.meshed.clear();
     this.pending.clear();
+    this.failures.clear();
   }
 
   get stats(): MeshManagerStats {

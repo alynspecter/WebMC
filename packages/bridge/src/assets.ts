@@ -24,6 +24,7 @@ import { dirname, join, resolve } from "node:path";
 import { inflateRawSync } from "node:zlib";
 import { extractEntityLayers } from "./entityModels";
 import { extractBlockOffsets } from "./blockOffsets";
+import { extractCreativeTabs } from "./creativeTabs";
 
 export const GAME_VERSION = "26.3";
 
@@ -131,6 +132,7 @@ export interface ImportResult {
 
 const LAYERS_FILE = join("models", "entity_layers.json");
 const BLOCKS_FILE = join("models", "blocks.json");
+const TABS_FILE = join("models", "creative_tabs.json");
 
 /**
  * The game's block models, bundled into one file for the client: every blockstates/*.json and
@@ -179,6 +181,26 @@ function writeEntityLayers(zip: Buffer, entries: ReturnType<typeof zipEntries>, 
   return n;
 }
 
+/** Creative inventory tabs from the JAR (CreativeModeTabs). Returns the tab count; 0 if they could not be read. */
+function writeCreativeTabs(zip: Buffer, entries: ReturnType<typeof zipEntries>, dir: string, log: (s: string) => void): number {
+  const classes = new Map(entries.filter((e) => e.name.endsWith(".class")).map((e) => [e.name.slice(0, -6), e]));
+  try {
+    const tabs = extractCreativeTabs((name) => {
+      const e = classes.get(name);
+      return e ? zipRead(zip, e) : null;
+    });
+    if (!tabs.length) throw new Error("no tabs found");
+    const out = join(dir, TABS_FILE);
+    mkdirSync(dirname(out), { recursive: true });
+    writeFileSync(out, JSON.stringify({ tabs }));
+    log(`Read ${tabs.length} creative inventory tabs`);
+    return tabs.length;
+  } catch (e) {
+    log(`Warning: creative tabs could not be read (${(e as Error).message}); the creative inventory lists items by id.`);
+    return 0;
+  }
+}
+
 /** blocks.json exists and has the current fields (offsets were added after the first version). */
 function blockModelsCurrent(root: string): boolean {
   const f = join(root, ASSETS_DIR, BLOCKS_FILE);
@@ -189,7 +211,7 @@ function blockModelsCurrent(root: string): boolean {
 
 /** True if the model files (entity layers and block models) have been imported and are current. */
 export function entityLayersPresent(root: string): boolean {
-  return existsSync(join(root, ASSETS_DIR, LAYERS_FILE)) && blockModelsCurrent(root);
+  return existsSync(join(root, ASSETS_DIR, LAYERS_FILE)) && blockModelsCurrent(root) && existsSync(join(root, ASSETS_DIR, TABS_FILE));
 }
 
 /** Imports only the model files (assets imported before these existed). */
@@ -198,6 +220,7 @@ export function importEntityLayers(jarPath: string, root: string, log: (s: strin
   const entries = zipEntries(zip);
   const dir = join(root, ASSETS_DIR);
   if (!blockModelsCurrent(root)) writeBlockModels(zip, entries, dir, log);
+  if (!existsSync(join(dir, TABS_FILE))) writeCreativeTabs(zip, entries, dir, log);
   return existsSync(join(dir, LAYERS_FILE)) ? 0 : writeEntityLayers(zip, entries, dir, log);
 }
 
@@ -254,6 +277,7 @@ export function importAssets(jarPath: string, root: string, log: (s: string) => 
   } catch (e) {
     log(`Warning: block models could not be read (${(e as Error).message}); using built-in block shapes.`);
   }
+  writeCreativeTabs(zip, entries, tmp, log);
   writeFileSync(join(tmp, STAMP), JSON.stringify({ jar: jarPath, version: GAME_VERSION, textures: counts.textures, data: counts.data, layers, at: new Date().toISOString() }, null, 2));
   rmSync(dest, { recursive: true, force: true });
   renameSync(tmp, dest);

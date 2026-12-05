@@ -1,9 +1,10 @@
 import { font } from "./font";
+import { EFFECT_COLORS } from "./potions";
 import { defaultSkin, type BlockRegistry } from "@webcraft/engine";
 import type { ItemStack, MerchantOffer } from "@webcraft/protocol";
 import { maxStack, predictQuickCraft, type ItemData, type ServerSession, type Window } from "@webcraft/session";
-import { iconCanvas, type IconSources } from "./icons";
-import { drawDurabilityBar, drawTooltip, itemTooltip } from "./itemInfo";
+import { iconCanvas, iconKey, type IconSources } from "./icons";
+import { drawDurabilityBar, drawTooltip, englishName, itemTooltip } from "./itemInfo";
 import { animatedItemTexture } from "./animatedItems";
 
 /**
@@ -68,6 +69,9 @@ export function layoutFor(menu: string, size: number): Layout {
     }
   }
 }
+
+/** mob_effect registry order (ids in Update Mob Effect). */
+const EFFECT_NAMES = Object.keys(EFFECT_COLORS);
 
 export class ContainerScreen {
   private readonly el = document.getElementById("screen-container") as HTMLDivElement;
@@ -267,10 +271,40 @@ export class ContainerScreen {
     return img;
   }
 
+  private effectsKey = "";
+
+  /** Active effects beside the inventory (EffectsInInventory): icon, name with level, time left. */
+  private updateEffects(inventory: boolean): void {
+    const list = inventory ? this.s.activeEffects() : [];
+    const key = list.map((e) => `${e.id}:${e.amplifier}:${Math.floor(e.seconds)}`).join(",");
+    if (key === this.effectsKey) return;
+    this.effectsKey = key;
+    const box = document.getElementById("effects-list")!;
+    box.replaceChildren(
+      ...list.map((e) => {
+        const name = EFFECT_NAMES[e.id] ?? "unknown";
+        const row = document.createElement("div");
+        row.className = "effect";
+        const img = document.createElement("img");
+        img.src = `/textures/mob_effect/${name}.png`;
+        const text = document.createElement("div");
+        const roman = ["", " II", " III", " IV", " V", " VI", " VII", " VIII", " IX", " X"][e.amplifier] ?? ` ${e.amplifier + 1}`;
+        text.textContent = englishName(name) + roman;
+        const time = document.createElement("small");
+        const s = Math.floor(e.seconds);
+        time.textContent = Number.isFinite(e.seconds) ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` : "∞";
+        text.appendChild(time);
+        row.append(img, text);
+        return row;
+      }),
+    );
+  }
+
   /** Redraw when anything changed (called every frame while open). */
   update(): void {
     if (!this.open) return;
     const w = this.window();
+    this.updateEffects(w.menu === "inventory");
     // Compasses and clocks animate: redraw them about 10 times a second.
     const animated = w.slots.some((st) => st && /^(compass|recovery_compass|clock)$/.test(this.s.itemName(st) ?? ""));
     const key = this.s.windowVersion * 1000 + (this.mouse[0] | 0) * 7 + (this.mouse[1] | 0) + (animated ? Math.floor(performance.now() / 100) * 1e9 : 0);
@@ -437,7 +471,7 @@ export class ContainerScreen {
     const c = this.ctx;
     const name = this.s.itemName(st) ?? "";
     const p = this.s.player;
-    c.drawImage(iconCanvas(animatedItemTexture(name, st, this.s, { x: p.x, z: p.z, yaw: p.yaw }, performance.now()), this.icons, this.reg, this.items), x, y, 16, 16);
+    c.drawImage(iconCanvas(iconKey(animatedItemTexture(name, st, this.s, { x: p.x, z: p.z, yaw: p.yaw }, performance.now()), name, st), this.icons, this.reg, this.items), x, y, 16, 16);
     drawDurabilityBar(c, st, name, x, y);
     if (st.count > 1) {
       const t = String(st.count);

@@ -28,7 +28,8 @@ import {
 import type { ItemStack } from "@webcraft/protocol";
 import type { ItemData, ServerSession, TrackedEntity } from "@webcraft/session";
 import { blockItemDef, itemIconPixels, type IconSources } from "./icons";
-import { RX, RY, RZ, S, T, chain, type M4 } from "./mat4";
+import { RX, RY, RZ, S, T, chain, ident, type M4 } from "./mat4";
+import type { MobVariant } from "./texturePack";
 
 const D2R = Math.PI / 180;
 
@@ -44,6 +45,36 @@ const CUBE = centredCube();
 const DIR_ROT: Record<number, number> = { 2: 0, 3: Math.PI, 4: Math.PI / 2, 5: -Math.PI / 2 };
 const DIR_VEC: Record<number, [number, number, number]> = { 0: [0, -1, 0], 1: [0, 1, 0], 2: [0, 0, -1], 3: [0, 0, 1], 4: [-1, 0, 0], 5: [1, 0, 0] };
 
+/** Mobs whose entity data 16 is the baby flag (AgeableMob, Zombie, Zoglin; checked against the 26.3 JAR); piglins use 17. */
+const BABY_16 = /^(pig|cow|sheep|chicken|mooshroom|horse|donkey|mule|skeleton_horse|zombie_horse|camel|camel_husk|llama|trader_llama|wolf|cat|ocelot|fox|rabbit|panda|polar_bear|turtle|bee|goat|axolotl|sniffer|armadillo|strider|hoglin|villager|dolphin|squid|glow_squid|parrot|happy_ghast|nautilus|zombie_nautilus|zombie|husk|drowned|zombie_villager|zoglin|copper_golem)$/;
+
+/** Baby flag of a mob (entity data 16 for ageable mobs and zombies, 17 for piglins). */
+function isBaby(e: TrackedEntity): boolean {
+  return (BABY_16.test(e.type) ? e.data.get(16) : e.type === "piglin" || e.type === "zombified_piglin" ? e.data.get(e.type === "piglin" ? 17 : 16) : false) === true;
+}
+
+/** Variant entity data per mob (index, registry), from the 26.3 classes. */
+const VARIANT_DATA: Record<string, [number, string]> = {
+  cat: [20, "cat_variant"], wolf: [23, "wolf_variant"], pig: [19, "pig_variant"], cow: [18, "cow_variant"],
+  chicken: [18, "chicken_variant"], frog: [18, "frog_variant"], zombie_nautilus: [21, "zombie_nautilus_variant"],
+};
+
+/** Render size factor of a mob: babies half size; slimes by their size (data 16) with the jump squish. */
+function sizeOf(e: TrackedEntity): { xz: number; y: number } {
+  if (e.type === "slime" || e.type === "magma_cube") {
+    // AbstractCubeMob.ID_SIZE is data 18 in 26.3 (slimes are ageable mobs now).
+    const n = typeof e.data.get(18) === "number" ? Math.max(1, e.data.get(18) as number) : 1;
+    // SlimeRenderer.scale: squish i = lerp(oSquish, squish) / (size 0.5 + 1), j = 1 / (i + 1).
+    const i = (e.squish ?? 0) / (n * 0.5 + 1);
+    const j = 1 / (i + 1);
+    // The slime model is drawn at size 2; the magma cube model at size 1.
+    const base = (e.type === "slime" ? n / 2 : n) * 0.999;
+    return { xz: base * j, y: base / j };
+  }
+  // Mobs with a baby model draw it at full scale; others are shrunk.
+  return isBaby(e) && !lookFor(e.type).baby ? { xz: 0.5, y: 0.5 } : { xz: 1, y: 1 };
+}
+
 /** Projectiles drawn as their item (ThrownItemRenderer), with the default item and scale. */
 const THROWN_ITEM: Record<string, { item: string; scale: number }> = {
   snowball: { item: "snowball", scale: 0.5 }, egg: { item: "egg", scale: 0.5 }, ender_pearl: { item: "ender_pearl", scale: 0.5 },
@@ -51,7 +82,7 @@ const THROWN_ITEM: Record<string, { item: string; scale: number }> = {
   splash_potion: { item: "splash_potion", scale: 0.5 }, lingering_potion: { item: "lingering_potion", scale: 0.5 },
   fireball: { item: "fire_charge", scale: 1.5 }, small_fireball: { item: "fire_charge", scale: 0.375 },
   dragon_fireball: { item: "fire_charge", scale: 1 }, wind_charge: { item: "wind_charge", scale: 0.5 }, breeze_wind_charge: { item: "wind_charge", scale: 0.5 },
-  firework_rocket: { item: "firework_rocket", scale: 0.5 }, shulker_bullet: { item: "end_crystal", scale: 0.3 },
+  firework_rocket: { item: "firework_rocket", scale: 0.5 },
 };
 
 /** Tools and rods use the "handheld" display transforms; other flat items "generated". */
@@ -105,6 +136,7 @@ export class EntityScene {
     private readonly registry: BlockRegistry,
     private readonly items: ItemData,
     private readonly icons: IconSources,
+    private readonly textures: { entityTextures: ReadonlySet<string>; variants: Record<string, Record<string, MobVariant>> } | null = null,
   ) {
     this.renderer = new EntityRenderer(gl);
   }
@@ -219,6 +251,14 @@ export class EntityScene {
         continue;
       }
       if (NOT_DRAWN.has(e.type)) continue;
+      if (e.type === "end_crystal") {
+        draws.push(...this.endCrystal(s, e, x, y, z, alpha, cam));
+        continue;
+      }
+      if (e.type === "shulker_bullet") {
+        draws.push(...this.shulkerBullet(e, x, y, z, alpha));
+        continue;
+      }
       draws.push(...this.mob(s, e, x, y, z, alpha));
       if (e.leashHolder !== null) {
         const rope = this.leash(s, e, x, y, z, alpha, cam);
@@ -535,6 +575,87 @@ export class EntityScene {
     return [{ vertices: parts.front, texture, ...at }, { vertices: parts.rest, texture: back, ...at }];
   }
 
+  private crystalParts: { glass: Float32Array; base: Float32Array } | null = null;
+
+  /**
+   * End crystal (EndCrystalRenderer): the base on the ground (if shown, data 9) and the glass
+   * cubes, 2x size, spinning 3 degrees per tick and bobbing; a beam to its target (data 8) when it
+   * heals the dragon.
+   */
+  private endCrystal(s: ServerSession, e: TrackedEntity, x: number, y: number, z: number, alpha: number, cam: { x: number; y: number; z: number }): EntityDraw[] {
+    const m = MODELS["layer:end_crystal#main"];
+    if (!m) return [];
+    if (!this.crystalParts) {
+      const glass = m.parts.find((p) => p.children?.length) ?? m.parts[0];
+      const base = m.parts.find((p) => p !== glass);
+      this.crystalParts = {
+        glass: buildModel({ ...m, parts: [{ ...glass, at: [0, 0, 0] }] }),
+        base: base ? buildModel({ ...m, parts: [{ ...base, at: [0, 0, 0] }] }) : new Float32Array(0),
+      };
+    }
+    const tex = this.renderer.entityTexture("end_crystal/end_crystal", [200, 120, 200], loadEntityImage);
+    const t = e.age + alpha;
+    let g = Math.sin(t * 0.2) / 2 + 0.5;
+    g = (g * g + g) * 0.4 - 1.4;
+    const out: EntityDraw[] = [];
+    // buildModel applies the living-entity flip (y down, feet at 24 px); the crystal renderer does
+    // not, so undo it: S(-1, -1, 1) T(0, -1.5, 0) gives model pixels / 16 again.
+    const unflip = chain(S(-2, -2, 2), T(0, -1.5, 0));
+    if (e.data.get(9) !== false && this.crystalParts.base.length) out.push({ vertices: this.crystalParts.base, texture: tex, x: 0, y: 0, z: 0, rotY: 0, matrix: chain(T(x, y, z), unflip), light: [x, y + 0.5, z] });
+    out.push({ vertices: this.crystalParts.glass, texture: tex, x: 0, y: 0, z: 0, rotY: 0, matrix: chain(T(x, y + 2 + g, z), RY(t * 3), RX(60), RZ(45), unflip), light: [x, y + 1, z] });
+    // Healing beam (EnderDragonRenderer.renderCrystalBeams) towards the target block.
+    const target = e.data.get(8) as { x: number; y: number; z: number } | null | undefined;
+    if (target) {
+      const tx = target.x + 0.5 - cam.x, ty = target.y + 0.5 - cam.y, tz = target.z + 0.5 - cam.z;
+      const fx = x, fy = y + 2 + g, fz = z;
+      const dx = tx - fx, dy = ty - fy, dz = tz - fz, len = Math.hypot(dx, dy, dz);
+      if (len > 0.01) {
+        const key = `beam:${len.toFixed(1)}`;
+        let v = this.panels.get(key);
+        if (!v) this.panels.set(key, (v = panel(0.3, len, 0.3)));
+        const beam = this.renderer.entityTexture("end_crystal/end_crystal_beam", [220, 160, 220], loadEntityImage);
+        const yaw = Math.atan2(dx, dz) * (180 / Math.PI), pitch = Math.acos(Math.max(-1, Math.min(1, dy / len))) * (180 / Math.PI);
+        // The panel stands along +y, centred: turn it onto the crystal-to-target line.
+        out.push({ vertices: v, texture: beam, x: 0, y: 0, z: 0, rotY: 0, matrix: chain(T(fx, fy, fz), RY(yaw), RX(pitch), T(0, len / 2, 0)), light: [fx, fy, fz] });
+      }
+    }
+    return out;
+  }
+
+  /** Shulker bullet (ShulkerBulletRenderer): the game's model with the spark texture, spinning, plus a larger translucent copy. */
+  private shulkerBullet(e: TrackedEntity, x: number, y: number, z: number, alpha: number): EntityDraw[] {
+    const m = MODELS["layer:shulker_bullet#main"];
+    if (!m) return [];
+    const v = (this.panels.get("shulker_bullet") ?? (this.panels.set("shulker_bullet", buildModel(m)), this.panels.get("shulker_bullet")))!;
+    const tex = this.renderer.entityTexture("shulker/spark", [230, 230, 200], loadEntityImage);
+    const t = e.age + alpha;
+    const spin = chain(RY(Math.sin(t * 0.1) * 180), RX(Math.cos(t * 0.1) * 180), RZ(Math.sin(t * 0.15) * 360));
+    // The model is centred 24 px above its origin in model space: drop it onto the entity centre.
+    return [
+      { vertices: v, texture: tex, x: 0, y: 0, z: 0, rotY: 0, matrix: chain(T(x, y + 0.15, z), spin, S(-0.5, -0.5, 0.5), T(0, -1.5, 0)), light: [x, y, z] },
+      { vertices: v, texture: tex, x: 0, y: 0, z: 0, rotY: 0, matrix: chain(T(x, y + 0.15, z), spin, S(-0.75, -0.75, 0.75), T(0, -1.5, 0)), tint: [1, 1, 1, 0.15], light: [x, y, z] },
+    ];
+  }
+
+  /** Texture path of a mob's registry variant (cat_tabby, wolf_tame, ...), or null. */
+  private variantTexture(s: ServerSession, e: TrackedEntity, baby: boolean): string | null {
+    const vd = VARIANT_DATA[e.type];
+    if (!vd || !this.textures) return null;
+    const id = e.data.get(vd[0]);
+    const name = typeof id === "number" ? s.registryData(`minecraft:${vd[1]}`)?.names[id] : undefined;
+    const v = name ? this.textures.variants[vd[1]]?.[name.replace(/^minecraft:/, "")] : undefined;
+    if (!v) return null;
+    let asset = baby ? (v.baby ?? v.asset) : v.asset;
+    if (v.assets) {
+      // Wolves: wild / tame (TamableAnimal flags data 18, bit 4) / angry.
+      const flags = e.data.get(18);
+      const kind = typeof flags === "number" && flags & 4 ? "tame" : "wild";
+      asset = (baby ? v.babyAssets?.[kind] : undefined) ?? v.assets[kind];
+    }
+    const path = asset?.replace(/^minecraft:entity\//, "");
+    return path && this.textures.entityTextures.has(path) ? path : null;
+  }
+
   private mob(s: ServerSession, e: TrackedEntity, x: number, y: number, z: number, alpha: number): EntityDraw[] {
     const look = lookFor(e.type);
     let texPath = look.texture;
@@ -553,6 +674,8 @@ export class EntityScene {
     }
     // Animated or state-dependent models and variant textures.
     let model = MODELS[modelName] ?? MODELS.box;
+    const babyModel = isBaby(e) && !!look.baby && !!MODELS[look.baby];
+    if (babyModel) model = MODELS[look.baby!];
     if (e.type === "blaze") model = blazeModel(e.age + alpha);
     if (e.type === "shulker") {
       const peek = typeof e.data.get(17) === "number" ? (e.data.get(17) as number) / 100 : 0;
@@ -561,14 +684,21 @@ export class EntityScene {
       if (typeof color === "number" && color < 16) texPath = `shulker/shulker_${DYE_NAMES[color]}`;
     }
     if (e.type === "axolotl") {
-      const v = e.data.get(17);
+      const v = e.data.get(18); // Axolotl.DATA_VARIANT (26.3)
       texPath = `axolotl/axolotl_${["lucy", "wild", "gold", "cyan", "blue"][typeof v === "number" ? v : 0] ?? "lucy"}`;
     }
     if (e.type === "horse") {
-      // Horse variant (int): colour in the low byte, markings in the next.
-      const v = [...e.data.entries()].find(([k, val]) => k >= 17 && typeof val === "number" && k !== 17)?.[1] as number | undefined;
-      if (v !== undefined) texPath = `horse/horse_${["white", "creamy", "chestnut", "brown", "black", "gray", "darkbrown"][v & 255] ?? "brown"}`;
+      // Horse variant (data 19, int): colour in the low byte, markings in the next.
+      const v = e.data.get(19);
+      if (typeof v === "number") texPath = `horse/horse_${["white", "creamy", "chestnut", "brown", "black", "gray", "darkbrown"][v & 255] ?? "brown"}`;
     }
+    // Variants from the game's registries (cat, wolf, pig, cow, chicken, frog, zombie nautilus).
+    const baby = isBaby(e);
+    // Baby textures are laid out for the baby models, so they go together.
+    const babyTex = baby && babyModel;
+    const vt = this.variantTexture(s, e, babyTex);
+    if (vt) texPath = vt;
+    else if (babyTex && texPath && this.textures?.entityTextures.has(`${texPath}_baby`)) texPath = `${texPath}_baby`;
     // Body rotation computed client-side (LivingEntity.tickHeadTurn); the head turns relative to it.
     const yaw = e.pbodyYaw + wrap(e.bodyYaw - e.pbodyYaw) * alpha;
     const headYaw = e.pheadYaw + wrap(e.headYaw - e.pheadYaw) * alpha;
@@ -590,7 +720,17 @@ export class EntityScene {
     const yy = y - (sneaking && humanoidModel ? 0.125 : 0);
     const tint: [number, number, number, number] | undefined = e.hurtTime > 0 ? [1, 0.45, 0.45, 1] : undefined;
     const texture = skinTexture ?? (e.type === "villager" ? this.villagerTexture(e) : this.renderer.entityTexture(texPath, look.color, loadEntityImage));
-    const rotY = Math.PI - yaw * D2R;
+    let rotY = Math.PI - yaw * D2R;
+    if (e.type === "ender_dragon") {
+      // EnderDragonRenderer turns by -yRot (the model faces the other way from other mobs); its
+      // wings follow flapTime (EnderDragonModel.setupAnim), legs and head keep their model pose.
+      rotY = -(e.pyaw + wrap(e.yaw - e.pyaw) * alpha) * D2R;
+      const f = ((e.pflap ?? 0) + ((e.flap ?? 0) - (e.pflap ?? 0)) * alpha) * Math.PI * 2;
+      const wx = 0.125 - Math.cos(f) * 0.2, wz = (Math.sin(f) + 0.125) * 0.8;
+      pose.wingL = [wx, -0.25, -wz];
+      pose.wingR = [wx, 0.25, wz];
+      for (const k of ["head", "legFR", "legFL", "legBR", "legBL"] as const) pose[k] = [0, 0, 0];
+    }
     const draws: EntityDraw[] = [{ vertices: buildModel(model, pose, look), texture, x, y: yy, z, rotY, tint }];
     const layer = (m: EntityModel, tex: WebGLTexture, t?: [number, number, number, number]) =>
       draws.push({ vertices: buildModel(m, pose, look), texture: tex, x, y: yy, z, rotY, tint: t ?? tint });
@@ -599,8 +739,8 @@ export class EntityScene {
       if (outer) layer(outer, this.renderer.entityTexture(look.outer.texture, look.color, loadEntityImage), [1, 1, 1, 0.6]);
     }
     if (e.type === "sheep") {
-      // Sheep data byte (index 17): colour in the low 4 bits, 0x10 = sheared.
-      const b = e.data.get(17);
+      // Sheep data byte (index 18 in 26.3): colour in the low 4 bits, 0x10 = sheared.
+      const b = e.data.get(18);
       const wool = typeof b === "number" ? b : 0;
       if (!(wool & 0x10)) {
         const c = DYE_RGB[wool & 15] ?? DYE_RGB[0];
@@ -630,7 +770,49 @@ export class EntityScene {
         draws.push({ vertices: it.vertices, texture: it.texture, x: 0, y: 0, z: 0, rotY: 0, matrix: chain(hand, display(DISPLAY[it.kind].third)) });
       }
     }
+    if (e.type === "iron_golem") {
+      // IronGolemCrackinessLayer: cracks by health (data 9) out of 100: < 25% high, < 50% medium, < 75% low.
+      const hp = typeof e.data.get(9) === "number" ? (e.data.get(9) as number) / 100 : 1;
+      const level = hp < 0.25 ? "high" : hp < 0.5 ? "medium" : hp < 0.75 ? "low" : null;
+      if (level) layer(model, this.renderer.entityTexture(`iron_golem/iron_golem_crackiness_${level}`, [150, 150, 150], loadEntityImage));
+    }
+    // Saddles (equipment slot 7 in 26.x) drawn with the game's "<type>#saddle" layer when it exists.
+    if (e.equipment.get(7)) {
+      const saddle = MODELS[`layer:${e.type}#saddle`];
+      const tex = `equipment/${e.type}_saddle/saddle`;
+      if (saddle && this.textures?.entityTextures.has(tex)) layer(saddle, this.renderer.entityTexture(tex, [120, 80, 40], loadEntityImage));
+    }
     if (e.type === "mooshroom") draws.push(...this.mooshroomMushrooms(e, x, yy, z, rotY, look.scale ?? 1, pose));
+    if (e.type === "shulker") {
+      // ShulkerRenderer.setupRotations: body turned by -bodyRot, then about the block centre to the
+      // attach face (data 16) via Direction.getRotation of its opposite.
+      const att = e.data.get(16);
+      const R = [ident(), RX(180), RX(90), chain(RX(90), RZ(180)), chain(RX(90), RZ(-90)), chain(RX(90), RZ(90))][typeof att === "number" ? att : 0] ?? ident();
+      for (const d of draws) {
+        if (d.matrix) continue;
+        d.matrix = chain(T(d.x, d.y, d.z), RY(-yaw), T(0, 0.5, 0), R, T(0, -0.5, 0), S(d.scale ?? 1));
+        d.light ??= [x, yy + 0.5, z];
+      }
+    }
+    // Babies, slime sizes and the slime squish: scale every draw about the entity's feet.
+    const size = sizeOf(e);
+    if (size.xz !== 1 || size.y !== 1) {
+      const about = chain(T(x, yy, z), S(size.xz, size.y, size.xz), T(-x, -yy, -z));
+      for (const d of draws) {
+        d.matrix = chain(about, d.matrix ?? chain(T(d.x, d.y, d.z), RY((d.rotY * 180) / Math.PI), RX(((d.rotX ?? 0) * 180) / Math.PI), S(d.scale ?? 1)));
+        d.light ??= [x, y + 0.5 * size.y, z];
+      }
+    }
+    // Burning (shared flags bit 0): flames around the mob (EntityRenderDispatcher.renderFlame), facing the camera.
+    const flags = e.data.get(0);
+    if (typeof flags === "number" && flags & 1) {
+      const w = look.width * size.xz * 1.4, h = look.height * size.y * 1.2;
+      const fire = this.renderer.pixelTexture("block:fire_0", 16, 16, () => this.icons.blockPixels("fire_0"));
+      const key = `fire:${w.toFixed(2)}x${h.toFixed(2)}`;
+      let v = this.panels.get(key);
+      if (!v) this.panels.set(key, (v = panel(w, h, 0.01)));
+      draws.push({ vertices: v, texture: fire, x, y: yy + h / 2 - 0.1, z, rotY: Math.atan2(x, z), light: [x, yy + 0.5, z] });
+    }
     if (e.type === "creeper" && (e.swell > 0 || e.pswell > 0)) {
       // CreeperRenderer: swelling f = lerp(swell) / (30 - 2); body scaled (1 + f^3 0.4) wide and
       // (1 + f^3 0.1) tall with a fast wobble; white overlay clamp(f, 0.5, 1) on every other 0.1 of f.

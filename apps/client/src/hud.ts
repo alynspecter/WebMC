@@ -1,8 +1,9 @@
 import { font } from "./font";
+import { potionName } from "./potions";
 import type { BlockRegistry } from "@webcraft/engine";
 import { textToPlain, type ItemStack } from "@webcraft/protocol";
 import { HOTBAR_WINDOW_SLOT, type ItemData, type ServerSession } from "@webcraft/session";
-import { iconCanvas, type IconSources } from "./icons";
+import { iconCanvas, iconKey, type IconSources } from "./icons";
 import { drawDurabilityBar, englishName } from "./itemInfo";
 import { animatedItemTexture } from "./animatedItems";
 
@@ -108,6 +109,66 @@ export class Hud {
     g.globalAlpha = a;
     g.drawImage(img, 0, frame * size, size, size, 0, 0, size, size);
     g.globalAlpha = 1;
+  }
+
+  private readonly fireCanvas = $("fire-overlay") as HTMLCanvasElement;
+  private fireImg: HTMLImageElement | null = null;
+  private fireFrametime = 1;
+  private fireDrawn = -1;
+
+  /**
+   * First-person fire (ScreenEffectRenderer.renderFire): the animated fire_1 texture twice, at the
+   * bottom left and right of the view, tilted, at 90% opacity.
+   */
+  fire(on: boolean, tick: number): void {
+    const c = this.fireCanvas;
+    if (!on) {
+      if (this.fireDrawn >= 0) {
+        c.getContext("2d")!.clearRect(0, 0, c.width, c.height);
+        this.fireDrawn = -1;
+      }
+      return;
+    }
+    if (!this.fireImg) {
+      this.fireImg = new Image();
+      this.fireImg.src = "/textures/block/fire_1.png";
+      fetch("/textures/block/fire_1.png.mcmeta")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((m: { animation?: { frametime?: number } } | null) => (this.fireFrametime = m?.animation?.frametime ?? 1))
+        .catch(() => {});
+    }
+    const img = this.fireImg;
+    if (!img.complete || !img.naturalWidth) return;
+    const size = img.naturalWidth, frames = Math.max(1, Math.floor(img.naturalHeight / size));
+    const frame = Math.floor(tick / this.fireFrametime) % frames;
+    if (frame === this.fireDrawn && c.width === c.clientWidth) return;
+    this.fireDrawn = frame;
+    const w = (c.width = c.clientWidth || 1), h = (c.height = c.clientHeight || 1);
+    const g = c.getContext("2d")!;
+    g.imageSmoothingEnabled = false;
+    g.clearRect(0, 0, w, h);
+    g.globalAlpha = 0.9;
+    // Each flame covers about half the view width, its top a little below the middle of the screen.
+    const fw = w * 0.5, fh = Math.min(h * 0.55, fw);
+    for (const side of [-1, 1]) {
+      g.save();
+      g.translate(w / 2 + side * w * 0.26, h - fh * 0.45);
+      g.rotate((side * 10 * Math.PI) / 180);
+      if (side < 0) g.scale(-1, 1);
+      g.drawImage(img, 0, frame * size, size, size, -fw / 2, -fh / 2, fw, fh);
+      g.restore();
+    }
+    g.globalAlpha = 1;
+  }
+
+  /** In bed: the screen fades towards dark blue over 100 ticks (Gui.renderSleepOverlay), with a Leave Bed button. */
+  sleep(ticks: number): void {
+    const el = $("sleep-overlay");
+    el.hidden = ticks <= 0;
+    if (ticks <= 0) return;
+    let f = Math.min(ticks, 110) / 100;
+    if (f > 1) f = 1 - (ticks - 100) / 10;
+    el.style.background = `rgba(16, 16, 32, ${Math.max(0, (220 * f) / 255)})`;
   }
 
   private sprite(k: SpriteName, x: number, y: number): void {
@@ -216,13 +277,15 @@ export class Hud {
 
   private icon(stack: ItemStack, s: ServerSession, reg: BlockRegistry, items: ItemData): HTMLCanvasElement {
     const p = s.player;
-    return iconCanvas(animatedItemTexture(s.itemName(stack) ?? "", stack, s, { x: p.x, z: p.z, yaw: p.yaw }, performance.now()), this.icons, reg, items);
+    const id = s.itemName(stack) ?? "";
+    return iconCanvas(iconKey(animatedItemTexture(id, stack, s, { x: p.x, z: p.z, yaw: p.yaw }, performance.now()), id, stack), this.icons, reg, items);
   }
 
   /** Held-item name as vanilla shows it above the hotbar: custom name, else the English name. */
   private displayName(stack: ItemStack, s: ServerSession): string {
     const custom = stack.components.custom_name ?? stack.components.item_name;
-    return custom ? textToPlain(custom) : englishName(s.itemName(stack) ?? "?");
+    const id = s.itemName(stack) ?? "?";
+    return custom ? textToPlain(custom) : (potionName(id, stack) ?? englishName(id));
   }
 
   log(text: string): void {

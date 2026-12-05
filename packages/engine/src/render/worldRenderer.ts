@@ -5,7 +5,7 @@ import { RangeAllocator, type Allocation } from "./allocator";
 import { BLOCK_FS, BLOCK_VS, LINE_FS, LINE_VS, compileProgram, uniforms } from "./gl";
 import { Frustum, multiply, perspective, viewRotation } from "./math";
 import { SectionOcclusion, VIS_ALL } from "./occlusion";
-import { generateCrackTexture, generateTexture, TEX_SIZE } from "../assets/proceduralTextures";
+import { missingTexture, TEX_SIZE } from "../assets/missingTexture";
 import type { AABB } from "../physics/aabb";
 
 const BYTES_PER_QUAD = WORDS_PER_QUAD * 4;
@@ -126,8 +126,12 @@ export class WorldRenderer {
   constructor(
     readonly canvas: HTMLCanvasElement,
     textureNames: readonly string[],
-    /** Imported texture-pack pixels (16x16 RGBA) by texture name; procedural textures fill the rest. */
+    /** Imported texture-pack pixels (16x16 RGBA) by texture name. */
     overrides?: ReadonlyMap<string, Uint8ClampedArray>,
+    /** Pixels for textures that were not imported (default: the missing texture). */
+    fallback: (name: string) => Uint8ClampedArray = missingTexture,
+    /** Breaking stage pixels when destroy_stage_N was not imported (default: fully transparent). */
+    crackFallback: (stage: number) => Uint8ClampedArray = () => new Uint8ClampedArray(TEX_SIZE * TEX_SIZE * 4),
   ) {
     const gl = canvas.getContext("webgl2", { antialias: false, alpha: false, powerPreference: "high-performance" });
     if (!gl) throw new Error("WebGL2 is not available in this browser");
@@ -149,10 +153,10 @@ export class WorldRenderer {
     const pixels = new Uint8Array(TEX_SIZE * TEX_SIZE * 4 * needed);
     names.forEach((n, i) => {
       this.layerOf.set(n, i);
-      pixels.set(overrides?.get(n) ?? generateTexture(n), i * TEX_SIZE * TEX_SIZE * 4);
+      pixels.set(overrides?.get(n) ?? fallback(n), i * TEX_SIZE * TEX_SIZE * 4);
     });
-    // Breaking stages: the included destroy_stage_N textures, generated cracks as fallback.
-    for (let s = 0; s < 10; s++) pixels.set(overrides?.get(`destroy_stage_${s}`) ?? generateCrackTexture(s), (this.crackBase + s) * TEX_SIZE * TEX_SIZE * 4);
+    // Breaking stages: the imported destroy_stage_N textures.
+    for (let s = 0; s < 10; s++) pixels.set(overrides?.get(`destroy_stage_${s}`) ?? crackFallback(s), (this.crackBase + s) * TEX_SIZE * TEX_SIZE * 4);
     this.texture = gl.createTexture()!;
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.texture);
     gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA8, TEX_SIZE, TEX_SIZE, needed, 0, gl.RGBA, gl.UNSIGNED_BYTE, pixels);

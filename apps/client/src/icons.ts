@@ -1,11 +1,14 @@
-import { generateItemIcon, generateTexture, inventoryBoxes, tintKindOf, tintPixels, type BlockDef, type BlockRegistry } from "@webcraft/engine";
+import { missingTexture, inventoryBoxes, tintKindOf, tintPixels, type BlockDef, type BlockRegistry } from "@webcraft/engine";
+import { hasGlint, potionColor } from "./potions";
+import type { ItemStack } from "@webcraft/protocol";
 import type { ItemData } from "@webcraft/session";
 import type { LoadedPack } from "./texturePack";
+import { local } from "./localAddons";
 
-/** Where item and block pixels come from: the included textures (pack), else procedural. */
+/** Where item and block pixels come from: the imported textures (pack), else the missing texture. */
 export interface IconSources {
   pack: LoadedPack | null;
-  /** 16x16 RGBA for a block texture name (included texture, else procedural). */
+  /** 16x16 RGBA for a block texture name (imported texture, else the missing texture). */
   blockPixels(texture: string): Uint8ClampedArray;
 }
 
@@ -16,7 +19,7 @@ export function iconSources(pack: LoadedPack | null): IconSources {
     pack,
     blockPixels: (t) => {
       let px = cache.get(t);
-      if (!px) cache.set(t, (px = tintPixels(pack?.blocks.get(t) ?? generateTexture(t), tintKindOf(t))));
+      if (!px) cache.set(t, (px = tintPixels(pack?.blocks.get(t) ?? (local.blockTexture ?? missingTexture)(t), tintKindOf(t))));
       return px;
     },
   };
@@ -34,7 +37,7 @@ const ITEM_TEXTURE_ALIASES: Record<string, string> = {
 };
 
 /** The item's own texture (from textures/item), with aliases and the usual tints applied. */
-export function ownItemPixels(name: string, pack: LoadedPack | null): Uint8ClampedArray | null {
+export function ownItemPixels(name: string, pack: LoadedPack | null, potion = 0x385dc6): Uint8ClampedArray | null {
   const own = pack?.items.get(name) ?? pack?.items.get(ITEM_TEXTURE_ALIASES[name] ?? "");
   if (!own) return null;
   // Potions: the tinted liquid (potion_overlay, water blue 0x385dc6 by default) under the bottle.
@@ -43,9 +46,9 @@ export function ownItemPixels(name: string, pack: LoadedPack | null): Uint8Clamp
     if (liquid) {
       const px = new Uint8ClampedArray(liquid);
       for (let i = 0; i < px.length; i += 4) {
-        px[i] = (px[i] * 0x38) / 255;
-        px[i + 1] = (px[i + 1] * 0x5d) / 255;
-        px[i + 2] = (px[i + 2] * 0xc6) / 255;
+        px[i] = (px[i] * ((potion >> 16) & 255)) / 255;
+        px[i + 1] = (px[i + 1] * ((potion >> 8) & 255)) / 255;
+        px[i + 2] = (px[i + 2] * (potion & 255)) / 255;
       }
       for (let i = 0; i < px.length; i += 4) {
         const a = own[i + 3] / 255;
@@ -94,7 +97,7 @@ export function blockItemTexture(name: string, reg: BlockRegistry, items: ItemDa
   return def ? def.faceTextures[4] || def.faceTextures[3] : null;
 }
 
-/** 16x16 flat icon for an item: own texture, else a plant's cross texture, else procedural. */
+/** 16x16 flat icon for an item: own texture, else a plant's cross texture, else the missing texture. */
 export function itemIconPixels(name: string, src: IconSources, reg?: BlockRegistry, items?: ItemData): Uint8ClampedArray {
   const own = ownItemPixels(name, src.pack);
   if (own) return own;
@@ -106,7 +109,7 @@ export function itemIconPixels(name: string, src: IconSources, reg?: BlockRegist
       return src.blockPixels(tex);
     }
   }
-  return generateItemIcon(name);
+  return (local.itemIcon ?? missingTexture)(name);
 }
 
 // ---- Isometric block icons -----------------------------------------------------------------------
@@ -172,18 +175,41 @@ function isoIcon(def: BlockDef, src: IconSources): HTMLCanvasElement {
   return cv;
 }
 
+/** Icon key of a stack: its texture name, "#rrggbb" for a potion's liquid colour, "+glint" when enchanted. */
+export function iconKey(texture: string, id: string, stack: ItemStack | null): string {
+  let k = texture;
+  if (/^(potion|splash_potion|lingering_potion)$/.test(id)) k += `#${potionColor(stack).toString(16).padStart(6, "0")}`;
+  if (hasGlint(stack, id)) k += "+glint";
+  return k;
+}
+
 const canvasCache = new Map<string, HTMLCanvasElement>();
-/** Icon canvas for an item id, cached (hotbar and container screens): 16x16 flat or 32x32 3D block. */
-export function iconCanvas(name: string, src: IconSources, reg: BlockRegistry, items: ItemData): HTMLCanvasElement {
-  let cv = canvasCache.get(name);
+/** Icon canvas for an item (a texture name or an iconKey), cached: 16x16 flat or 32x32 3D block. */
+export function iconCanvas(key: string, src: IconSources, reg: BlockRegistry, items: ItemData): HTMLCanvasElement {
+  let cv = canvasCache.get(key);
   if (cv) return cv;
+  const m = /^([^#+]+)(?:#([0-9a-f]{6}))?(\+glint)?$/.exec(key);
+  const name = m?.[1] ?? key;
   const def = blockItemDef(name, reg, items, src.pack);
   if (def) cv = isoIcon(def, src);
   else {
     cv = document.createElement("canvas");
     cv.width = cv.height = 16;
-    cv.getContext("2d")!.putImageData(new ImageData(new Uint8ClampedArray(itemIconPixels(name, src, reg, items)), 16, 16), 0, 0);
+    const px = (m?.[2] ? ownItemPixels(name, src.pack, parseInt(m[2], 16)) : null) ?? itemIconPixels(name, src, reg, items);
+    cv.getContext("2d")!.putImageData(new ImageData(new Uint8ClampedArray(px), 16, 16), 0, 0);
   }
-  canvasCache.set(name, cv);
+  if (m?.[3]) {
+    // Enchantment glint: a purple sheen over the item's own pixels (the game animates it; drawn still here).
+    const g = cv.getContext("2d")!;
+    g.globalCompositeOperation = "source-atop";
+    const grad = g.createLinearGradient(0, 0, cv.width, cv.height);
+    grad.addColorStop(0, "rgba(160, 90, 255, 0.45)");
+    grad.addColorStop(0.5, "rgba(210, 160, 255, 0.25)");
+    grad.addColorStop(1, "rgba(130, 60, 230, 0.45)");
+    g.fillStyle = grad;
+    g.fillRect(0, 0, cv.width, cv.height);
+    g.globalCompositeOperation = "source-over";
+  }
+  canvasCache.set(key, cv);
   return cv;
 }

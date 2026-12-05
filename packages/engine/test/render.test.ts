@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { RangeAllocator } from "../src/render/allocator";
 import { Frustum, multiply, perspective, transformPoint, viewRotation } from "../src/render/math";
-import { generateTexture, generateCrackTexture, hasTransparency, TEX_SIZE } from "../src/assets/proceduralTextures";
 
 describe("GPU arena allocator", () => {
   it("allocates first-fit and coalesces on release", () => {
@@ -82,22 +81,5 @@ describe("camera math and frustum culling", () => {
     expect(f.intersectsBox(-8, -8, -8, 8, 8, 8)).toBe(true); // camera inside
     expect(f.intersectsBox(200, -1, 5, 210, 1, 7)).toBe(false); // far to the side
     expect(f.intersectsBox(-1, -1, 600, 1, 1, 610)).toBe(false); // beyond far plane
-  });
-});
-
-describe("procedural textures", () => {
-  it("are deterministic 16x16 RGBA", () => {
-    const a = generateTexture("stone");
-    expect(a.length).toBe(TEX_SIZE * TEX_SIZE * 4);
-    expect([...a]).toEqual([...generateTexture("stone")]);
-    expect([...a]).not.toEqual([...generateTexture("dirt")]);
-  });
-
-  it("are opaque for solid materials and transparent where needed", () => {
-    for (const n of ["stone", "dirt", "oak_planks", "oak_log", "oak_log_top", "diamond_ore", "red_wool", "bricks", "cobblestone"]) {
-      expect(hasTransparency(generateTexture(n))).toBe(false);
-    }
-    for (const n of ["glass", "oak_leaves", "short_grass", "poppy", "water", "torch"]) expect(hasTransparency(generateTexture(n))).toBe(true);
-    expect(hasTransparency(generateCrackTexture(5))).toBe(true);
   });
 });

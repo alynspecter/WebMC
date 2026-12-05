@@ -31,6 +31,8 @@ import { loadTexturePack, type LoadedPack } from "./texturePack";
 import { iconSources, type IconSources } from "./icons";
 import { EntityScene, loadImage } from "./entityScene";
 import { ContainerScreen } from "./containerScreen";
+import { CreativeScreen } from "./creativeScreen";
+import { local } from "./localAddons";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const canvas = $<HTMLCanvasElement>("view");
@@ -62,7 +64,7 @@ async function loadAssets(): Promise<Assets> {
   const registry = buildServerRegistry(BLOCK_STATES, jarBlocks);
   if (jarBlocks) console.info(`Block models from the game JAR: ${Object.keys(jarBlocks.blockstates).length} blockstates`);
   const shapes = buildBlockShapes(registry);
-  // Textures from the project's textures/ folder; procedural textures fill anything missing.
+  // Textures imported from the player's JAR; anything missing shows the missing texture.
   // Block textures used outside block states: breaking stages, item frames.
   const extraTextures = [...Array.from({ length: 10 }, (_, i) => `destroy_stage_${i}`), "item_frame", "glow_item_frame", "birch_planks"];
   const pack = await loadTexturePack([...registry.textureNames(), ...extraTextures]).catch((e: Error) => {
@@ -80,7 +82,7 @@ async function loadAssets(): Promise<Assets> {
   } catch (e) {
     console.warn(`Entity models not loaded: ${(e as Error).message}`);
   }
-  const renderer = new WorldRenderer(canvas, registry.textureNames(), pack?.blocks);
+  const renderer = new WorldRenderer(canvas, registry.textureNames(), pack?.blocks, local.blockTexture, local.crackTexture);
   if (pack) renderer.setAnimations([...pack.animated].map(([name, a]) => ({ name, ...a })));
   const table = registry.buildRenderTable((n) => renderer.textureLayer(n));
   // Up to 4 mesh workers, all of them busy behind the loading screen. In game only as many jobs
@@ -92,7 +94,7 @@ async function loadAssets(): Promise<Assets> {
   const pool = new WorkerPool(() => new Worker(new URL("./worker.ts", import.meta.url), { type: "module" }), workers, { table });
   const items: ItemData = { componentNames: DATA_COMPONENT_TYPES, itemNames: ITEMS, blockDefaults: BLOCK_DEFAULTS };
   const icons = iconSources(pack);
-  const scene = new EntityScene(renderer.gl, registry, items, icons);
+  const scene = new EntityScene(renderer.gl, registry, items, icons, pack ? { entityTextures: pack.entityTextures, variants: pack.variants } : null);
   assets = { registry, shapes, renderer, pool, items, pack, icons, scene };
   return assets;
 }
@@ -257,6 +259,7 @@ class Game {
   private tickMs = 0;
   private chatting = false;
   container!: ContainerScreen;
+  creative!: CreativeScreen;
   private dropWasDown = false;
   private readonly labelEls: HTMLDivElement[] = [];
   private acc = 0;
@@ -275,10 +278,8 @@ class Game {
     this.meshes.onError = (e) => this.hud.log(`Mesh error: ${e.message}`);
   }
 
-  /** Sends a performance report into the bridge's capture file (no-op without a bridge capture). */
+  /** Sends a report to the bridge (kept only by a bridge that records; others drop it). */
   private telemetry: (o: object) => void = () => {};
-  /** Per-frame timings (ms) of the last second, and the running counters reported with them. */
-  private perf = { frames: 0, sumMs: 0, maxMs: 0, maxGap: 0, spikes: 0, last: 0, chunks: 0, blocks: 0, parts: {} as Record<string, number> };
 
   async start(transport: Awaited<ReturnType<typeof connectViaBridge>>, host: string, port: number, username: string, intent: 2 | 3 = 2): Promise<void> {
     this.telemetry = (o) => (transport as { telemetry?: (o: object) => void }).telemetry?.(o);
@@ -294,7 +295,11 @@ class Game {
     });
     this.session = new ServerSession(this.conn, this.store, this.a.registry, this.a.shapes, decoder, {
       chat: (text, overlay) => (overlay ? this.hud.actionBar(text) : this.hud.log(text)),
-      windowOpened: () => this.openContainer(),
+      windowOpened: () => {
+        // A container opened by the server replaces the creative inventory.
+        this.creative.closedByServer();
+        this.openContainer();
+      },
       windowClosed: () => this.container.closedByServer(),
       died: () => {
         this.input.releaseLock();
@@ -307,11 +312,13 @@ class Game {
       dimensionCleared: () => this.meshes.reset(),
       log: (level, m) => (level === "info" ? console.info(m) : this.hud.log(`[${level}] ${m}`)),
     }, this.a.items);
-    this.container = new ContainerScreen(this.session, this.a.icons, this.a.registry, this.a.items, () => {
+    const backToGame = () => {
       // Back to the game: re-capture the mouse (the closing key press counts as the user gesture).
       this.input.enabled = true;
       this.input.requestLock();
-    });
+    };
+    this.container = new ContainerScreen(this.session, this.a.icons, this.a.registry, this.a.items, backToGame);
+    this.creative = new CreativeScreen(this.session, this.a.icons, this.a.registry, this.a.items, backToGame);
     this.wireUi();
     await this.conn.login({ host, port, username, intent, settings: { viewDistance: this.renderDistance } });
     show(null);
@@ -324,6 +331,7 @@ class Game {
   }
 
   private wireUi(): void {
+    $("leave-bed").onclick = () => this.session.leaveBed();
     $("b-resume").onclick = () => {
       show(null);
       this.input.requestLock();
@@ -339,7 +347,9 @@ class Game {
     };
     document.onpointerlockchange = () => {
       if (!this.running) return;
-      if (!this.input.locked && !this.chatting && !this.container.open && !this.session.status.dead && $("screen-coc").hidden) show("screen-pause");
+      // Esc in bed gets up, as on the game's in-bed screen.
+      if (!this.input.locked && this.session.status.sleepingAt) this.session.leaveBed();
+      else if (!this.input.locked && !this.chatting && !this.container.open && !this.creative.open && !this.session.status.dead && $("screen-coc").hidden) show("screen-pause");
       else if (this.input.locked) show(null);
     };
     // Capture phase on window: the screen's keys (E/Esc to close, 1-9, Q) never reach the game's
@@ -347,7 +357,8 @@ class Game {
     window.addEventListener(
       "keydown",
       (e) => {
-        if (this.running && this.container.open && this.container.onKey(e)) {
+        const screen = this.creative?.open ? this.creative : this.container;
+        if (this.running && screen?.open && screen.onKey(e)) {
           e.preventDefault();
           e.stopImmediatePropagation();
         }
@@ -370,6 +381,13 @@ class Game {
     this.input.enabled = false;
     this.input.releaseLock();
     this.container.show();
+  }
+
+  /** Creative mode's inventory (E without a container open). */
+  private openCreative(): void {
+    this.input.enabled = false;
+    this.input.releaseLock();
+    this.creative.show();
   }
 
   private openChat(prefix: string): void {
@@ -453,6 +471,8 @@ class Game {
 
   /** Nether portal effect (LocalPlayer.spinningEffectIntensity) and last tick's value. */
   private portalFx = 0;
+  /** Ticks in bed (Player.sleepCounter, for the fade to dark). */
+  private sleepTicks = 0;
   private oPortalFx = 0;
 
   /** True if the player's box overlaps a nether portal block. */
@@ -470,6 +490,7 @@ class Game {
     // Vanilla: +0.0125 per tick inside a portal (full after 4 s), -0.05 per tick outside.
     this.oPortalFx = this.portalFx;
     this.portalFx = this.session.playing && this.inPortal() ? Math.min(1, this.portalFx + 0.0125) : Math.max(0, this.portalFx - 0.05);
+    this.sleepTicks = this.session.status.sleepingAt ? Math.min(110, this.sleepTicks + 1) : 0;
     this.updateBiomes();
     const t0 = performance.now();
     const s = this.session;
@@ -503,7 +524,7 @@ class Game {
     const wheel = inp.consumeWheel();
     if (wheel) s.selectSlot((s.status.selectedSlot + wheel + 9) % 9);
     if (inp.consumePress(inp.bindings.debug)) this.hud.toggleDebug();
-    if (inp.locked && inp.consumePress(inp.bindings.inventory)) return this.openContainer();
+    if (inp.locked && inp.consumePress(inp.bindings.inventory)) return s.status.gameMode === 1 && !s.openWindow ? this.openCreative() : this.openContainer();
     if (inp.locked && inp.consumePress(inp.bindings.chat)) return this.openChat("");
     if (inp.locked && inp.consumePress(inp.bindings.command)) return this.openChat("/");
     if (inp.consumeDoubleTap(inp.bindings.jump) && s.status.mayFly) s.setFlying(!s.status.flying);
@@ -561,6 +582,8 @@ class Game {
       // right click, not the block behind it: Interact (captured from the real client), once per press.
       const useEntity = s.playing ? this.a.scene.pick(s, [m.x, m.y + m.eyeHeight, m.z], look, reach, false) : null;
       const entityInFront = !!useEntity && (!hit || useEntity.dist < hit.distance);
+      // Finished eating with a full food bar (or switched items): the item is no longer in use.
+      if (s.usingTicks >= 0 && !s.heldIsUsable) s.releaseUse();
       if (entityInFront && inp.consumeClick(2)) {
         s.interactEntity(useEntity!.id);
       } else if (inp.mouseDown(2) && entityInFront) {
@@ -600,7 +623,8 @@ class Game {
     const alpha = this.acc / 50;
     const m = s.player;
     let cx = this.prev.x + (m.x - this.prev.x) * alpha;
-    let cy = this.prev.y + (m.y - this.prev.y) * alpha + m.eyeHeight;
+    // Sleeping: the eye is 0.2 above the player's position on the bed (Pose.SLEEPING).
+    let cy = this.prev.y + (m.y - this.prev.y) * alpha + (s.status.sleepingAt ? 0.2 : m.eyeHeight);
     let cz = this.prev.z + (m.z - this.prev.z) * alpha;
     // Dev builds: a detached camera for inspecting the world (window.webcraft.game.devCamera).
     const dc = import.meta.env.DEV ? this.devCamera : null;
@@ -629,6 +653,8 @@ class Game {
     const view = this.viewBob(alpha);
     this.hud.eyeInWater = this.a.registry.tryGet(this.store.getBlock(Math.floor(cx), Math.floor(cy), Math.floor(cz)))?.block === "water";
     this.hud.portal(this.oPortalFx + (this.portalFx - this.oPortalFx) * alpha, this.animTick);
+    this.hud.fire(s.status.onFire && s.status.gameMode !== 3 && !this.devCamera, this.animTick);
+    this.hud.sleep(s.status.sleepingAt ? this.sleepTicks + alpha : 0);
     const tPre = performance.now();
     let smoke: EntityDraw[] = [];
     const stats = this.a.renderer.render({ x: cx, y: cy, z: cz, yaw: this.yaw, pitch: this.pitch, fovDeg: 70 * (this.oFovMod + (this.fovMod - this.oFovMod) * alpha), view }, { renderDistanceChunks: this.renderDistance, skyColor: sky, brightness }, overlay, (vp, fog) => {
@@ -661,6 +687,7 @@ class Game {
     $("loading").hidden = !s.loadingTerrain;
     this.meshes.maxInFlight = s.loadingTerrain || !s.playing ? 8 : playJobs;
     this.container.update();
+    this.creative.update();
     this.hud.update(s, this.a.registry, this.a.items);
     this.frames++;
     const tEnd = performance.now();
@@ -684,47 +711,30 @@ class Game {
     requestAnimationFrame((t2) => this.frame(t2, now));
   }
 
-  /**
-   * Performance reports for the capture file: once a second a summary (fps, frame times, scene
-   * sizes, chunk and block traffic), and immediately a "spike" with the frame's breakdown when the
-   * time since the last frame exceeds 80 ms (a visible stutter).
-   */
+  /** Frame timings for a local developer add-on (apps/client/src/local/), if one is installed. */
   private reportPerf(gap: number, parts: Record<string, number>, stats: ReturnType<WorldRenderer["render"]>): void {
-    const p = this.perf;
-    const now = performance.now();
-    p.frames++;
-    p.sumMs += parts.total;
-    for (const k in parts) if (k !== "total" && k !== "ticks") p.parts[k] = (p.parts[k] ?? 0) + parts[k];
-    p.maxMs = Math.max(p.maxMs, parts.total);
-    p.maxGap = Math.max(p.maxGap, gap);
+    if (!local.frame) return;
     const s = this.session;
-    const scene = () => ({
-      entities: s.entities.entities.size,
-      particles: this.particles?.count ?? 0,
-      meshQueue: this.meshes.stats.pending,
-      meshInFlight: this.meshes.stats.inFlight,
-      drawCalls: stats.drawCalls,
-      quads: stats.quadsDrawn,
-      sections: stats.drawnSections,
-      occluded: stats.occludedSections,
-      chunksReceived: s.stats.chunksReceived - p.chunks,
-      blockUpdates: s.stats.blockUpdates - p.blocks,
-      cores: navigator.hardwareConcurrency || 0,
-      heapMB: Math.round(((performance as unknown as { memory?: { usedJSHeapSize: number } }).memory?.usedJSHeapSize ?? 0) / 1048576),
-      pos: [Math.round(s.player.x), Math.round(s.player.y), Math.round(s.player.z)],
+    local.frame({
+      gapMs: gap,
+      parts,
+      send: this.telemetry,
+      scene: () => ({
+        entities: s.entities.entities.size,
+        particles: this.particles?.count ?? 0,
+        meshQueue: this.meshes.stats.pending,
+        meshInFlight: this.meshes.stats.inFlight,
+        drawCalls: stats.drawCalls,
+        quads: stats.quadsDrawn,
+        sections: stats.drawnSections,
+        occluded: stats.occludedSections,
+        chunksReceived: s.stats.chunksReceived,
+        blockUpdates: s.stats.blockUpdates,
+        cores: navigator.hardwareConcurrency || 0,
+        heapMB: Math.round(((performance as unknown as { memory?: { usedJSHeapSize: number } }).memory?.usedJSHeapSize ?? 0) / 1048576),
+        pos: [Math.round(s.player.x), Math.round(s.player.y), Math.round(s.player.z)],
+      }),
     });
-    if (gap > 80) {
-      p.spikes++;
-      this.telemetry({ kind: "spike", gapMs: Math.round(gap), parts: Object.fromEntries(Object.entries(parts).map(([k, v]) => [k, Math.round(v * 10) / 10])), ...scene() });
-    }
-    if (now - p.last >= 1000) {
-      if (p.last) {
-        this.telemetry({ kind: "fps", fps: Math.round((p.frames * 1000) / (now - p.last)), avgFrameMs: Math.round((p.sumMs / p.frames) * 10) / 10, avgParts: Object.fromEntries(Object.entries(p.parts).map(([k, v]) => [k, Math.round((v / p.frames) * 100) / 100])), maxFrameMs: Math.round(p.maxMs * 10) / 10, maxGapMs: Math.round(p.maxGap), spikes: p.spikes, ...scene() });
-      }
-      p.chunks = s.stats.chunksReceived;
-      p.blocks = s.stats.blockUpdates;
-      Object.assign(p, { frames: 0, sumMs: 0, maxMs: 0, maxGap: 0, spikes: 0, last: now, parts: {} });
-    }
   }
 
   /**

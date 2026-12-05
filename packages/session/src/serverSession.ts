@@ -92,6 +92,7 @@ import {
   readNetworkNbt,
   textToPlain,
   decodeLightUpdate,
+  writeUntrustedSlot,
 } from "@webcraft/protocol";
 import { BlockPredictions } from "./predictions";
 import { EntityTracker } from "./entities";
@@ -177,6 +178,9 @@ export interface PlayerStatus {
   air: number;
   /** Direction of the last hit (Hurt Animation yaw), for the hurt tilt. */
   hurtDir: number;
+  /** Own entity data: on fire (flags bit 0), and the bed being slept in (sleeping pos, data 14). */
+  onFire: boolean;
+  sleepingAt: { x: number; y: number; z: number } | null;
 }
 
 export interface SessionStats {
@@ -224,6 +228,8 @@ export class ServerSession {
     deathLocation: null,
     air: 300,
     hurtDir: 0,
+    onFire: false,
+    sleepingAt: null,
   };
   readonly predictions: BlockPredictions;
   readonly stats: SessionStats = {
@@ -674,6 +680,10 @@ export class ServerSession {
             if (d.id === this.join?.entityId) {
               const air = d.entries.find((x) => x.index === 1);
               if (typeof air?.value === "number") this.status.air = air.value;
+              const flags = d.entries.find((x) => x.index === 0);
+              if (typeof flags?.value === "number") this.status.onFire = (flags.value & 1) !== 0;
+              const bed = d.entries.find((x) => x.index === 14);
+              if (bed) this.status.sleepingAt = (bed.value as { x: number; y: number; z: number } | null) ?? null;
             }
             this.entities.setData(d.id, d.entries);
           });
@@ -703,16 +713,22 @@ export class ServerSession {
         return;
       }
       case "update_mob_effect": {
-        const id = r.varInt(), effect = r.varInt(), amplifier = r.varInt();
+        const id = r.varInt(), effect = r.varInt(), amplifier = r.varInt(), duration = r.varInt();
         this.enqueue(() => {
-          if (id === this.join?.entityId) this.player.effects.set(effect, amplifier);
+          if (id !== this.join?.entityId) return;
+          this.player.effects.set(effect, amplifier);
+          // Duration in ticks (-1: infinite), counted down locally for the inventory's effect list.
+          this.effectTimes.set(effect, { amplifier, until: duration < 0 ? Infinity : performance.now() + duration * 50 });
         });
         return;
       }
       case "remove_mob_effect": {
         const id = r.varInt(), effect = r.varInt();
         this.enqueue(() => {
-          if (id === this.join?.entityId) this.player.effects.delete(effect);
+          if (id === this.join?.entityId) {
+            this.player.effects.delete(effect);
+            this.effectTimes.delete(effect);
+          }
         });
         return;
       }
@@ -996,6 +1012,15 @@ export class ServerSession {
         this.conn.send("player_command", (w) => w.varInt(this.join?.entityId ?? 0).varInt(6).varInt(0));
       }
       this.lastJump = input.jump;
+      // In bed: sneaking gets up (the game's in-bed screen also has a Leave Bed button), and the
+      // player does not move.
+      if (this.status.sleepingAt) {
+        if (input.sneak && !this.lastSneakInBed) this.leaveBed();
+        this.lastSneakInBed = input.sneak;
+        this.conn.send("client_tick_end");
+        return;
+      }
+      this.lastSneakInBed = true;
       m.tick(this.store, input);
       if (m.sprinting !== this.last.sprinting) {
         this.conn.send("player_command", (w) => w.varInt(this.join?.entityId ?? 0).varInt(m.sprinting ? 1 : 2).varInt(0));
@@ -1389,6 +1414,22 @@ export class ServerSession {
     return byName[reg?.names[m.chatType] ?? ""] ?? null;
   }
 
+  private lastSneakInBed = true;
+  private readonly effectTimes = new Map<number, { amplifier: number; until: number }>();
+
+  /** Active effects on the player: mob_effect id, amplifier, seconds left (Infinity: no end). */
+  activeEffects(now = performance.now()): Array<{ id: number; amplifier: number; seconds: number }> {
+    const out: Array<{ id: number; amplifier: number; seconds: number }> = [];
+    for (const [id, e] of this.effectTimes) out.push({ id, amplifier: e.amplifier, seconds: Math.max(0, (e.until - now) / 1000) });
+    return out;
+  }
+
+  /** Get out of bed (Player Command 0, STOP_SLEEPING). */
+  leaveBed(): void {
+    if (!this.status.sleepingAt) return;
+    this.conn.send("player_command", (w) => w.varInt(this.join?.entityId ?? 0).varInt(0).varInt(0));
+  }
+
   /** Registry data the server sent during configuration (e.g. minecraft:painting_variant). */
   registryData(name: string): { names: readonly string[]; data: readonly unknown[] } | undefined {
     return this.conn.registries?.get(name);
@@ -1414,6 +1455,9 @@ export class ServerSession {
   clickSlot(slot: number, button: number, mode: number): void {
     if (this.conn.state !== "play" || !this.items) return;
     const w = this.openWindow ?? this.inventoryWindow;
+    // Taking a trade result: the game's client counts the use itself (MerchantResultSlot.onTake →
+    // MerchantOffer.increaseUses); the server does not resend the offers.
+    if (w.menu === "merchant" && slot === 2 && w.slots[2] && w.trades) this.countTradeUse(w, mode === 1);
     const r = predictClick(w, this.cursorItem, slot, button, mode, (st) => this.itemName(st) ?? "");
     this.conn.send("container_click", writeContainerClick(w.id, w.stateId, slot, button, mode, r));
     if (r.predicted) {
@@ -1422,6 +1466,23 @@ export class ServerSession {
       if (w.id !== 0) this.mirrorPlayerSlots(w);
       this.windowVersion++;
     }
+  }
+
+  private countTradeUse(w: Window, all: boolean): void {
+    const result = w.slots[2];
+    const offers = w.trades!.offers;
+    const i = w.selectedTrade !== undefined && offers[w.selectedTrade] ? w.selectedTrade : offers.findIndex((o) => o.result?.item === result?.item && !o.outOfStock);
+    const o = offers[i];
+    if (!o || o.outOfStock) return;
+    let n = 1;
+    if (all) {
+      // Shift-click trades as often as the payment and the remaining uses allow.
+      const pays = (cost: { count: number } | null, st: ItemStack | null) => (cost ? Math.floor((st?.count ?? 0) / Math.max(1, cost.count)) : Infinity);
+      n = Math.max(1, Math.min(o.maxUses - o.uses, pays(o.costA, w.slots[0]), pays(o.costB, w.slots[1])));
+    }
+    o.uses += n;
+    if (o.uses >= o.maxUses) o.outOfStock = true;
+    this.windowVersion++;
   }
 
   /**
@@ -1444,6 +1505,32 @@ export class ServerSession {
       this.windowVersion++;
     }
   }
+
+  /**
+   * Creative mode: put a stack in a player inventory slot (window 0 numbering: 5-8 armor, 9-35
+   * main, 36-44 hotbar, 45 offhand), or drop it with slot -1 (Set Creative Mode Slot). The
+   * server applies it without sending the slot back, so the local inventory is updated here.
+   */
+  setCreativeSlot(slot: number, stack: ItemStack | null): void {
+    if (this.conn.state !== "play" || !this.items || this.status.gameMode !== 1) return;
+    const names = this.items.componentNames;
+    this.conn.send("set_creative_mode_slot", (w) => {
+      w.i16(slot);
+      writeUntrustedSlot(w, stack, names);
+    });
+    if (slot >= 0 && slot < PLAYER_WINDOW_SIZE) {
+      this.inventory[slot] = stack;
+      this.windowVersion++;
+    }
+  }
+
+  /** Item registry id for a name ("stone" or "minecraft:stone"), or -1. */
+  itemId(name: string): number {
+    if (!this.items) return -1;
+    if (!this.itemIndex) this.itemIndex = new Map(this.items.itemNames.map((n, i) => [n.replace(/^minecraft:/, ""), i]));
+    return this.itemIndex.get(name.replace(/^minecraft:/, "")) ?? -1;
+  }
+  private itemIndex: Map<string, number> | null = null;
 
   /** Close the open container (or the inventory screen, window 0). */
   closeWindow(): void {
@@ -1534,7 +1621,11 @@ export class ServerSession {
    * on the server). Returns true while the use is in progress.
    */
   holdUse(): boolean {
-    if (!this.playing || !this.heldIsUsable) return false;
+    if (!this.playing || !this.heldIsUsable) {
+      // E.g. the food bar filled up while the button is still held: stop showing the item in use.
+      this.usingTicks = -1;
+      return false;
+    }
     if (this.usingTicks < 0) {
       this.conn.send("use_item", writeUseItem(0, this.predictions.nextSequence(), this.player.yaw, this.player.pitch));
       this.usingTicks = 0;

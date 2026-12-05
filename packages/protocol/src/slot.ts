@@ -1,4 +1,4 @@
-import { ProtocolError, type Reader } from "./buffer";
+import { ProtocolError, Writer, type Reader } from "./buffer";
 import { readNetworkNbt, type NbtValue } from "./nbt";
 
 /**
@@ -216,6 +216,51 @@ export function readSlot(r: Reader, ctx: SlotContext): ItemStack | null {
   const removed: number[] = [];
   for (let i = 0; i < nRemove; i++) removed.push(r.varInt());
   return { count, item, components, removed };
+}
+
+/**
+ * Component writers for stacks the client makes itself (creative inventory). Only what the
+ * creative tabs need: potions, enchanted books, ominous bottles and firework rockets.
+ */
+const WRITERS: Record<string, (w: Writer, v: any) => void> = {
+  potion_contents: (w, v: { potion?: number | null }) => {
+    w.bool(v.potion != null);
+    if (v.potion != null) w.varInt(v.potion);
+    w.bool(false).varInt(0).bool(false); // no custom colour, no custom effects, no custom name
+  },
+  stored_enchantments: (w, v: Array<{ id: number; level: number }>) => {
+    w.varInt(v.length);
+    for (const e of v) w.varInt(e.id).varInt(e.level);
+  },
+  enchantments: (w, v: Array<{ id: number; level: number }>) => WRITERS.stored_enchantments(w, v),
+  ominous_bottle_amplifier: (w, v: number) => w.varInt(v),
+  fireworks: (w, v: { flight: number }) => w.varInt(v.flight).varInt(0),
+};
+
+/** True when every component of the stack can be written by writeUntrustedSlot. */
+export const writableStack = (s: ItemStack | null): boolean => !s || (s.removed.length === 0 && Object.keys(s.components).every((k) => k in WRITERS));
+
+/**
+ * Writes a Slot in the "untrusted" form the server reads from Set Creative Mode Slot
+ * (ItemStack.OPTIONAL_UNTRUSTED_STREAM_CODEC): like readSlot's format, but each component's
+ * data is prefixed with its length in bytes. Components without a writer are left out.
+ */
+export function writeUntrustedSlot(w: Writer, s: ItemStack | null, componentNames: readonly string[]): void {
+  if (!s || s.count <= 0) {
+    w.varInt(0);
+    return;
+  }
+  const parts: Array<[number, Uint8Array]> = [];
+  for (const [name, value] of Object.entries(s.components)) {
+    const type = componentNames.findIndex((n) => n.replace(/^minecraft:/, "") === name);
+    const write = WRITERS[name];
+    if (type < 0 || !write) continue;
+    const body = new Writer();
+    write(body, value);
+    parts.push([type, body.toBytes()]);
+  }
+  w.varInt(s.count).varInt(s.item).varInt(parts.length).varInt(0);
+  for (const [type, body] of parts) w.varInt(type).varInt(body.length).bytes(body);
 }
 
 export interface ContainerContent {

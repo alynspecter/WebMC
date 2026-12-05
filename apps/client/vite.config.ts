@@ -34,8 +34,42 @@ function listPngs(kind: "block" | "item"): string[] {
     .sort();
 }
 
+/** Mob variant textures (assets/data/<mob>_variant/*.json): registry -> variant name -> texture assets. */
+function listVariants(): Record<string, Record<string, unknown>> {
+  const dataDir = resolve(import.meta.dirname, "../../assets/data");
+  const out: Record<string, Record<string, unknown>> = {};
+  if (!existsSync(dataDir)) return out;
+  for (const reg of readdirSync(dataDir)) {
+    if (!/^[a-z_]+_variant$/.test(reg) || reg.endsWith("sound_variant") || reg === "painting_variant") continue;
+    const dir = resolve(dataDir, reg);
+    if (!statSync(dir).isDirectory()) continue;
+    const entries: Record<string, unknown> = {};
+    for (const f of readdirSync(dir)) {
+      if (!f.endsWith(".json")) continue;
+      try {
+        const j = JSON.parse(readFileSync(resolve(dir, f), "utf8")) as Record<string, unknown>;
+        entries[f.slice(0, -5)] = { asset: j.asset_id, baby: j.baby_asset_id, assets: j.assets, babyAssets: j.baby_assets, model: j.model };
+      } catch {
+        /* skip unreadable files */
+      }
+    }
+    out[reg] = entries;
+  }
+  return out;
+}
+
+/** Block textures with a .png.mcmeta (animated), so the client fetches only those. */
+function listAnimated(): string[] {
+  const dir = resolve(texturesDir, "block");
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((f) => f.endsWith(".png.mcmeta"))
+    .map((f) => f.slice(0, -".png.mcmeta".length))
+    .sort();
+}
+
 function manifest(): string {
-  return JSON.stringify({ name: "WebCraft textures", description: "assets/textures (imported from the game JAR)", block: listPngs("block"), item: listPngs("item"), entity: listEntityTextures() });
+  return JSON.stringify({ name: "WebCraft textures", description: "assets/textures (imported from the game JAR)", block: listPngs("block"), item: listPngs("item"), entity: listEntityTextures(), variants: listVariants(), animated: listAnimated() });
 }
 
 /**

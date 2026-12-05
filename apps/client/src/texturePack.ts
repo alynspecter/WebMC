@@ -18,6 +18,8 @@ export interface LoadedPack {
   animated: Map<string, TextureAnimation>;
   /** Entity textures that exist (paths under textures/entity, without ".png"). */
   entityTextures: Set<string>;
+  /** Mob variant textures from the game data: registry ("cat_variant") -> variant name -> assets. */
+  variants: Record<string, Record<string, MobVariant>>;
 }
 
 export interface TextureAnimation {
@@ -34,6 +36,9 @@ interface Manifest {
   item: string[];
   /** Entity texture paths under textures/entity, without ".png" (newer manifests only). */
   entity?: string[];
+  variants?: Record<string, Record<string, MobVariant>>;
+  /** Block textures that have a .png.mcmeta (absent in older manifests: every block is tried). */
+  animated?: string[];
 }
 
 /**
@@ -42,6 +47,15 @@ interface Manifest {
  * to 16 px would drop every other pixel and lose the flow streaks, so a 16 px region is taken instead.
  */
 const isFlowTexture = (url: string) => /\/(water|lava)_flow\.png$/.test(url);
+
+/** One mob variant's textures ("minecraft:entity/cat/cat_tabby"; wolves have wild/tame/angry sets). */
+export interface MobVariant {
+  asset?: string;
+  baby?: string;
+  assets?: Record<string, string>;
+  babyAssets?: Record<string, string>;
+  model?: string;
+}
 
 /** Decodes a PNG to 16x16 RGBA (first frame of animated strips; nearest-neighbour scaling). */
 async function decode(url: string): Promise<Uint8ClampedArray | null> {
@@ -86,14 +100,20 @@ export async function loadTexturePack(blockTextureNames: readonly string[]): Pro
   const res = await fetch("/textures/manifest.json");
   if (!res.ok) return null;
   const manifest = (await res.json()) as Manifest;
+  // At most 48 downloads at once (24 per kind, blocks and items load together): thousands of parallel fetches make the browser refuse most of
+  // them (ERR_INSUFFICIENT_RESOURCES), which left items with generated stand-in icons.
   const decodeAll = async (kind: "block" | "item", names: string[]) => {
     const out = new Map<string, Uint8ClampedArray>();
-    await Promise.all(
-      names.map(async (n) => {
-        const px = await decode(`/textures/${kind}/${n}.png`).catch(() => null);
+    let next = 0;
+    const worker = async () => {
+      while (next < names.length) {
+        const n = names[next++];
+        let px = await decode(`/textures/${kind}/${n}.png`).catch(() => null);
+        if (!px) px = await decode(`/textures/${kind}/${n}.png`).catch(() => null); // one retry
         if (px) out.set(n, px);
-      }),
-    );
+      }
+    };
+    await Promise.all(Array.from({ length: 24 }, worker));
     return out;
   };
   const [rawBlocks, items] = await Promise.all([decodeAll("block", manifest.block), decodeAll("item", manifest.item)]);
@@ -126,11 +146,12 @@ export async function loadTexturePack(blockTextureNames: readonly string[]): Pro
   }
   // Animations: block textures whose .png.mcmeta exists (vanilla animated textures).
   const animated = new Map<string, TextureAnimation>();
+  const hasMeta = manifest.animated ? new Set(manifest.animated) : null;
   await Promise.all(
     blockTextureNames.map(async (name) => {
       if (name.includes(":") || name.includes("@")) return;
       const packName = manifest.block.includes(name) ? name : null;
-      if (!packName) return;
+      if (!packName || (hasMeta && !hasMeta.has(packName))) return;
       const meta = await fetch(`/textures/block/${packName}.png.mcmeta`).then((r) => (r.ok ? r.json() : null)).catch(() => null) as { animation?: { frametime?: number; frames?: Array<number | { index: number; time?: number }> } } | null;
       if (!meta?.animation) return;
       const raw = await decodeFrames(`/textures/block/${packName}.png`).catch(() => null);
@@ -158,5 +179,5 @@ export async function loadTexturePack(blockTextureNames: readonly string[]): Pro
     return g.getImageData(0, 0, 256, 256).data;
   };
   const [grass, foliage, dry] = await Promise.all([colormap("grass"), colormap("foliage"), colormap("dry_foliage")]);
-  return { name: manifest.name, description: manifest.description, blocks, items, animated, colormaps: { grass, foliage, dry }, entityTextures: new Set(manifest.entity ?? []) };
+  return { name: manifest.name, description: manifest.description, blocks, items, animated, colormaps: { grass, foliage, dry }, entityTextures: new Set(manifest.entity ?? []), variants: manifest.variants ?? {} };
 }
